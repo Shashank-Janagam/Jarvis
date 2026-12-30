@@ -1,0 +1,13 @@
+Pillow>=9.1
+PyAutoGUI
+sounddevice
+uiautomation
+websockets>=14
+comtypes
+pycaw==20260927
+psutil>=7
+certifi>=2024.2
+# Used by the optional local Vosk runtime installed by setup_speech.py
+cffi
+requests
+tqdm

@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { font-family: system-ui, sans-serif; width: 220px; margin: 12px; color: #0f172a; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 6px; background: #94a3b8; }
+    .dot.on { background: #16a34a; }
+    button { width: 100%; padding: 7px; border-radius: 6px; border: 1px solid #cbd5e1; background: #f8fafc; cursor: pointer; font-weight: 600; }
+    button:hover { background: #e2e8f0; }
+    small { display: block; margin-top: 8px; color: #64748b; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <strong>Jarvis DOM Bridge</strong>
+    <span><span id="dot" class="dot"></span><span id="status">Offline</span></span>
+  </div>
+  <button id="toggle">Pause</button>
+  <small>Localhost only (127.0.0.1:9223). Works directly in your standard Chrome tabs.</small>
+  <script src="popup.js"></script>
+</body>
+</html>

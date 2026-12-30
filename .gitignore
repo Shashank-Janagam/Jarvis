@@ -1,0 +1,7 @@
+.env
+__pycache__/
+.venv/
+.jarvis_deps/
+.jarvis_chrome_profile/
+build/
+dist/
