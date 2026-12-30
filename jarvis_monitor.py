@@ -468,18 +468,72 @@ class ScreenMonitor:
                 self._thread = None
         return {"ok": True, "stopped": was_active}
 
+    def _trusted_ext_skip_click(self, core, ext_res: dict, skip_intros: bool) -> dict | None:
+        """Click a YouTube Skip button with real OS input when extension JS el.click() was ignored."""
+        if not (ext_res.get("ok") and ext_res.get("needs_real_click")):
+            return None
+        title = core._active_window_title()
+        if not ext_res.get("is_active_tab", True) or "chrome" not in (title or "").lower() or not is_video_window(title):
+            return {"ok": True, "skipped": False, "needs_focus": True, "label": ext_res.get("label") or "Skip"}
+        coord_fn = getattr(core, "_client_area_screen_xy", None)
+        hwnd_fn = getattr(core, "_uia_fg_hwnd", None)
+        pag = getattr(core, "pyautogui", None)
+        if not (coord_fn and hwnd_fn and pag and core.nav.DESKTOP.acquire(blocking=False)):
+            return None
+        try:
+            xy = coord_fn(
+                hwnd_fn(),
+                float(ext_res.get("x") or 0),
+                float(ext_res.get("y") or 0),
+                float(ext_res.get("inner_w") or 0),
+                float(ext_res.get("inner_h") or 0),
+                float(ext_res.get("dpr") or 1.0),
+            )
+            if xy is None:
+                return {"ok": False, "skipped": False, "error": "Could not map Skip button coordinates."}
+            prev_pos = None
+            try:
+                prev_pos = pag.position()
+            except Exception:
+                pass
+            pag.click(xy[0], xy[1])
+            if prev_pos is not None:
+                try:
+                    pag.moveTo(prev_pos.x, prev_pos.y)
+                except Exception:
+                    pass
+            time.sleep(0.26)
+            verify = core.cdp.try_skip_ad(skip_intros=skip_intros)
+            if verify.get("needs_real_click"):
+                return {"ok": True, "skipped": False, "still_visible": True, "label": ext_res.get("label") or "Skip"}
+            return {
+                "ok": True,
+                "skipped": True,
+                "via": "ext_trusted_click",
+                "kind": ext_res.get("kind", "ad"),
+                "label": ext_res.get("label") or "Skip",
+            }
+        except Exception as exc:
+            return {"ok": False, "skipped": False, "error": str(exc)}
+        finally:
+            core.nav.DESKTOP.release()
+
     def skip_once(self, core, *, skip_intros: bool = True, check_cdp: bool = True) -> dict:
-        """Attempt a single immediate safe ad/intro skip via CDP DOM first, then UIA/OCR."""
+        """Attempt a single immediate safe ad/intro skip via CDP/extension first, then UIA/OCR."""
         now = time.monotonic()
         cdp_mod = getattr(core, "cdp", None)
         if check_cdp and cdp_mod is not None:
             try:
                 res = cdp_mod.try_skip_ad(skip_intros=skip_intros)
+                if res.get("ok") and res.get("needs_real_click"):
+                    trusted = self._trusted_ext_skip_click(core, res, skip_intros=skip_intros)
+                    if trusted is not None:
+                        res = trusted
                 if res.get("ok") and res.get("skipped"):
                     with self._lock:
                         self._ads_skipped += 1
                         self._last_skip_ts = now
-                        self._last_status = f"skipped via cdp: {res.get('label')}"
+                        self._last_status = f"skipped via {res.get('via', 'cdp')}: {res.get('label')}"
                     return res
             except Exception as exc:
                 with self._lock:
@@ -644,13 +698,30 @@ class ScreenMonitor:
             rules_snap = [dict(r) for r in self._rules.values()]
         now = time.monotonic()
 
-        # 1. Auto-skip video ads/intros (fast CDP check; throttle UIA/OCR probes so user commands aren't blocked).
+        # 1. Auto-skip video ads/intros (fast DOM/CDP check + trusted-click fallback; throttle UIA/OCR probes).
         if (do_ads or do_intros) and (now - last_skip) >= 2.0:
             cdp_mod = getattr(core, "cdp", None)
             skipped_cdp = False
             if cdp_mod is not None:
                 try:
                     res = cdp_mod.try_skip_ad(skip_intros=do_intros)
+                    if res.get("ok") and res.get("needs_real_click"):
+                        trusted = self._trusted_ext_skip_click(core, res, skip_intros=do_intros)
+                        if trusted is not None:
+                            res = trusted
+                        if res.get("needs_focus"):
+                            skipped_cdp = True  # Don't fall through to UIA/OCR on a background tab.
+                            self._emit_notice(
+                                core,
+                                "YouTube ad Skip button detected, but Chrome ignores background JS clicks — bring the YouTube tab to front (or use CDP Chrome) to auto-skip.",
+                                alert_key="yt_ad_needs_focus",
+                            )
+                            with self._lock:
+                                self._last_skip_ts = now + 4.0
+                        elif res.get("still_visible"):
+                            skipped_cdp = True  # Avoid clicking the same stubborn button twice in one tick.
+                            with self._lock:
+                                self._last_skip_ts = now + 3.0
                     if res.get("ok") and res.get("skipped"):
                         skipped_cdp = True
                         with self._lock:

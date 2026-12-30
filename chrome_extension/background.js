@@ -1,19 +1,22 @@
 const WS_URL = "ws://127.0.0.1:9223";
 let ws = null;
 let enabled = true;
+let bridgeToken = "";
+let authError = false;
 let connecting = false;
 let reconnectTimer = null;
 let reconnectDelayMs = 2500;
 
-chrome.storage.local.get({ jarvisEnabled: true }, (res) => {
+chrome.storage.local.get({ jarvisEnabled: true, jarvisToken: "" }, (res) => {
   enabled = res.jarvisEnabled !== false;
+  bridgeToken = String(res.jarvisToken || "").trim();
   updateBadge();
-  if (enabled) connect();
+  if (enabled && bridgeToken) connect();
 });
 
 chrome.alarms.create("jarvis-keepalive", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "jarvis-keepalive" && enabled) connect();
+  if (alarm.name === "jarvis-keepalive" && enabled && bridgeToken && !authError) connect();
 });
 
 function clearReconnectTimer() {
@@ -24,7 +27,7 @@ function clearReconnectTimer() {
 }
 
 function scheduleReconnect() {
-  if (!enabled || reconnectTimer) return;
+  if (!enabled || !bridgeToken || authError || reconnectTimer) return;
   const wait = reconnectDelayMs;
   reconnectDelayMs = Math.min(15000, Math.round(reconnectDelayMs * 1.5));
   reconnectTimer = setTimeout(() => {
@@ -35,7 +38,34 @@ function scheduleReconnect() {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "getStatus") {
-    sendResponse({ connected: ws?.readyState === WebSocket.OPEN, enabled });
+    sendResponse({
+      connected: ws?.readyState === WebSocket.OPEN,
+      enabled,
+      hasToken: !!bridgeToken,
+      authError,
+    });
+    return true;
+  }
+  if (msg?.type === "setToken") {
+    bridgeToken = String(msg.token || "").trim();
+    authError = false;
+    chrome.storage.local.set({ jarvisToken: bridgeToken });
+    clearReconnectTimer();
+    reconnectDelayMs = 2500;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {}
+      ws = null;
+    }
+    updateBadge();
+    if (enabled && bridgeToken) connect();
+    sendResponse({
+      connected: ws?.readyState === WebSocket.OPEN,
+      enabled,
+      hasToken: !!bridgeToken,
+      authError,
+    });
     return true;
   }
   if (msg?.type === "setEnabled") {
@@ -44,20 +74,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     updateBadge();
     if (ws?.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "state", enabled }));
-    } else if (enabled) {
+    } else if (enabled && bridgeToken && !authError) {
       clearReconnectTimer();
       reconnectDelayMs = 2500;
       connect();
     } else {
       clearReconnectTimer();
     }
-    sendResponse({ connected: ws?.readyState === WebSocket.OPEN, enabled });
+    sendResponse({
+      connected: ws?.readyState === WebSocket.OPEN,
+      enabled,
+      hasToken: !!bridgeToken,
+      authError,
+    });
     return true;
   }
   if (msg?.type === "reconnect") {
     clearReconnectTimer();
+    authError = false;
     reconnectDelayMs = 2500;
-    if (enabled) connect();
+    if (enabled && bridgeToken) connect();
     sendResponse({ ok: true });
     return true;
   }
@@ -68,6 +104,9 @@ function updateBadge() {
   if (!enabled) {
     chrome.action.setBadgeText({ text: "OFF" });
     chrome.action.setBadgeBackgroundColor({ color: "#64748b" });
+  } else if (!bridgeToken || authError) {
+    chrome.action.setBadgeText({ text: "KEY" });
+    chrome.action.setBadgeBackgroundColor({ color: "#d97706" });
   } else if (open) {
     chrome.action.setBadgeText({ text: "ON" });
     chrome.action.setBadgeBackgroundColor({ color: "#16a34a" });
@@ -77,7 +116,7 @@ function updateBadge() {
 }
 
 function connect() {
-  if (!enabled || connecting || ws?.readyState === WebSocket.OPEN || ws?.readyState === WebSocket.CONNECTING) return;
+  if (!enabled || !bridgeToken || connecting || ws?.readyState === WebSocket.OPEN || ws?.readyState === WebSocket.CONNECTING) return;
   clearReconnectTimer();
   connecting = true;
   try {
@@ -85,10 +124,11 @@ function connect() {
     ws = sock;
     sock.onopen = () => {
       connecting = false;
+      authError = false;
       reconnectDelayMs = 2500;
       clearReconnectTimer();
       updateBadge();
-      sock.send(JSON.stringify({ type: "hello", version: "1.0.0", enabled }));
+      sock.send(JSON.stringify({ type: "hello", version: "1.0.0", enabled, token: bridgeToken }));
     };
     sock.onmessage = async (event) => {
       let msg;
@@ -111,9 +151,10 @@ function connect() {
         }
       }
     };
-    sock.onclose = () => {
+    sock.onclose = (ev) => {
       connecting = false;
       if (ws === sock) ws = null;
+      if (ev?.code === 1008) authError = true;
       updateBadge();
       scheduleReconnect();
     };
@@ -244,13 +285,127 @@ async function handleCommand(cmd, params) {
     };
   }
 
+  if (cmd === "focus_tab") {
+    const rawUrl = String(params.url || "").trim();
+    const rawQuery = String(params.query || "").trim().toLowerCase();
+    const normHost = (h) => String(h || "").toLowerCase().replace(/^www\./, "");
+    const baseDomain = (h) => {
+      const parts = normHost(h).split(".").filter(Boolean);
+      return parts.length >= 2 ? parts.slice(-2).join(".") : normHost(h);
+    };
+    const isSearchResultsTitle = (t) => /( - google search| - bing| - duckduckgo| - yahoo search)/i.test(t || "");
+    const all = await chrome.tabs.query({});
+    let target = null;
+    if (rawUrl && isHttpUrl(rawUrl)) {
+      let parsedTarget = null;
+      try { parsedTarget = new URL(rawUrl); } catch {}
+      if (parsedTarget) {
+        const tHost = normHost(parsedTarget.hostname);
+        const tBase = baseDomain(tHost);
+        const tPath = (parsedTarget.pathname || "/").replace(/\/+$/, "") || "/";
+        const isRoot = tPath === "/" && !parsedTarget.search;
+        // Pass 1: exact URL match (ignoring hash).
+        for (const t of all) {
+          if (!t.id || !isHttpUrl(t.url)) continue;
+          try {
+            const tu = new URL(t.url);
+            const pPath = (tu.pathname || "/").replace(/\/+$/, "") || "/";
+            if (normHost(tu.hostname) === tHost && pPath === tPath && tu.search === parsedTarget.search) {
+              target = t;
+              break;
+            }
+          } catch {}
+        }
+        // Pass 2: for root URLs (e.g. open youtube / gmail / bookmyshow), focus any tab on that host/domain.
+        if (!target && isRoot) {
+          for (const t of all) {
+            if (!t.id || !isHttpUrl(t.url)) continue;
+            try {
+              const tu = new URL(t.url);
+              const th = normHost(tu.hostname);
+              if (th === tHost || th.endsWith("." + tHost) || (tHost === "google.com" && th === "www.google.com") || (tBase !== "google.com" && baseDomain(th) === tBase && tHost.split(".").length <= 2)) {
+                target = t;
+                if (t.active) break;
+              }
+            } catch {}
+          }
+        }
+      }
+    }
+    if (!target && rawQuery && rawQuery.length >= 3) {
+      const escaped = rawQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const wordRe = new RegExp(`\\b${escaped}\\b`, "i");
+      for (const t of all) {
+        if (!t.id || !isHttpUrl(t.url)) continue;
+        const title = String(t.title || "");
+        if (isSearchResultsTitle(title) && !rawQuery.includes("search")) continue;
+        if (wordRe.test(title)) {
+          target = t;
+          if (t.active) break;
+        }
+      }
+    }
+    if (!target) return { ok: true, focused_existing: false };
+    try {
+      if (target.windowId != null) {
+        await chrome.windows.update(target.windowId, { focused: true });
+      }
+      await chrome.tabs.update(target.id, { active: true });
+    } catch (err) {
+      return { ok: false, focused_existing: false, error: String(err?.message || err) };
+    }
+    return {
+      ok: true,
+      focused_existing: true,
+      switched_to: String(target.title || ""),
+      url: String(target.url || ""),
+      tab_id: String(target.id),
+      window_id: target.windowId != null ? String(target.windowId) : "",
+    };
+  }
+
+  const isReusableUrl = (u) => {
+    const s = String(u || "").trim().toLowerCase();
+    return (
+      isHttpUrl(s) ||
+      !s ||
+      s === "about:blank" ||
+      s.startsWith("chrome://newtab") ||
+      s.startsWith("chrome-search://") ||
+      s.startsWith("edge://newtab")
+    );
+  };
+  const sameExactUrl = (a, b) => {
+    try {
+      const ua = new URL(a);
+      const ub = new URL(b);
+      const pa = (ua.pathname || "/").replace(/\/+$/, "") || "/";
+      const pb = (ub.pathname || "/").replace(/\/+$/, "") || "/";
+      return ua.hostname.toLowerCase().replace(/^www\./, "") === ub.hostname.toLowerCase().replace(/^www\./, "")
+        && pa === pb && ua.search === ub.search;
+    } catch {
+      return false;
+    }
+  };
+  const findReusableTab = async () => {
+    const [focused] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (focused?.id && isReusableUrl(focused.url)) return focused;
+    const activeHttp = await getActiveHttpTab();
+    if (activeHttp?.id) return activeHttp;
+    const all = await chrome.tabs.query({});
+    return all.find((t) => t.id && isReusableUrl(t.url)) || null;
+  };
+
   if (cmd === "navigate") {
     const url = String(params.url || "").trim();
     if (!isHttpUrl(url)) return { ok: false, error: `Invalid URL: ${url}` };
-    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const existing = await findReusableTab();
     let tab;
-    if (active && active.id && (isHttpUrl(active.url) || String(active.url || "").startsWith("chrome://newtab"))) {
-      tab = await chrome.tabs.update(active.id, { url, active: true });
+    if (existing?.id) {
+      if (existing.windowId != null) {
+        try { await chrome.windows.update(existing.windowId, { focused: true }); } catch {}
+      }
+      tab = await chrome.tabs.update(existing.id, { url, active: true });
     } else {
       tab = await chrome.tabs.create({ url, active: true });
     }
@@ -266,16 +421,38 @@ async function handleCommand(cmd, params) {
   if (cmd === "skip_ad") {
     const skipIntros = !!params.skip_intros;
     const all = await chrome.tabs.query({});
+    let pendingReal = null;
     for (const tab of all) {
       if (!tab.id || !isHttpUrl(tab.url)) continue;
       try {
         const res = await execInTab(tab.id, domSkipAd, [skipIntros]);
         if (res?.skipped) return res;
+        if (res?.needs_real_click && res.x != null && res.y != null) {
+          // Extension-native trusted click (works even in background tabs, detaches immediately).
+          const dbgOk = await trustedClickInTab(tab.id, Number(res.x), Number(res.y));
+          if (dbgOk) {
+            await new Promise((r) => setTimeout(r, 240));
+            const stillOpen = await execInTab(tab.id, domIsAdSkipStillOpen, []);
+            if (!stillOpen) {
+              return {
+                ok: true,
+                skipped: true,
+                via: "extension_trusted",
+                kind: res.kind || "ad",
+                label: res.label || "Skip",
+                url: res.url || tab.url || "",
+              };
+            }
+          }
+          const cand = { ...res, is_active_tab: !!tab.active, tab_title: tab.title || "" };
+          if (tab.active) return cand;
+          if (!pendingReal) pendingReal = cand;
+        }
       } catch {
         continue;
       }
     }
-    return { ok: true, skipped: false };
+    return pendingReal || { ok: true, skipped: false };
   }
 
   const tab = await getActiveHttpTab();
@@ -300,11 +477,22 @@ async function handleCommand(cmd, params) {
     const beforeTitle = tab.title || "";
     const res = await execInTab(tab.id, domClick, [String(params.target || ""), Number(params.index || 1)]);
     if (res?.ok && res.opens_new_tab && isHttpUrl(res.href)) {
-      const newTab = await chrome.tabs.create({ url: res.href, active: true });
-      await waitTabComplete(newTab.id, 3500);
-      res.switched_to_new_tab = true;
+      const all = await chrome.tabs.query({});
+      const dup = all.find((t) => t.id && isHttpUrl(t.url) && sameExactUrl(t.url, res.href));
+      let targetTab;
+      if (dup?.id) {
+        if (dup.windowId != null) {
+          try { await chrome.windows.update(dup.windowId, { focused: true }); } catch {}
+        }
+        targetTab = await chrome.tabs.update(dup.id, { active: true });
+        res.reused_existing_tab = true;
+      } else {
+        targetTab = await chrome.tabs.create({ url: res.href, active: true });
+        res.switched_to_new_tab = true;
+      }
+      await waitTabComplete(targetTab.id, 3500);
       res.url = res.href;
-      const snap = await waitDomSettled(newTab.id, "", "", 1200, 60);
+      const snap = await waitDomSettled(targetTab.id, "", "", 1200, 60);
       return attachSnapFields(res, snap);
     }
     if (res?.ok) {
@@ -1193,8 +1381,20 @@ function domScroll(direction, amount, target) {
   return { ok: true, scrolled: changed, screen_changed: changed, before_y: beforeY, after_y: afterY, before_x: beforeX, after_x: afterX };
 }
 
-function domSkipAd(skipIntros) {
-  const hostOk = /(youtube\.com|primevideo\.com|hotstar\.com|netflix\.com|twitch\.tv|jiocinema\.com|sonyliv\.com)/i.test(location.hostname || "");
+async function domSkipAd(skipIntros) {
+  const host = (location.hostname || "").toLowerCase();
+  const isYouTube = /(^|\.)youtube\.com$/.test(host);
+  const hostOk = /(youtube\.com|primevideo\.com|hotstar\.com|netflix\.com|twitch\.tv|jiocinema\.com|sonyliv\.com)/i.test(host);
+  const isVisibleBtn = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const st = window.getComputedStyle(el);
+    if (r.width < 12 || r.height < 12 || st.visibility === "hidden" || st.display === "none" || parseFloat(st.opacity) < 0.05) return false;
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") return false;
+    return true;
+  };
+  const labelOf = (el) => (el.getAttribute("aria-label") || el.innerText || "").replace(/\s+/g, " ").trim();
+  const isCountdown = (low) => /\bskip\s+in\s+\d+/.test(low) || /^\d+\s*$/.test(low);
   const adSelectors = [
     "button.ytp-skip-ad-button",
     "button.ytp-ad-skip-button",
@@ -1205,33 +1405,112 @@ function domSkipAd(skipIntros) {
     'button[aria-label*="Skip Ad" i]',
     'button[aria-label*="Skip ad" i]',
   ];
+
+  const tryTarget = async (el, kind, lbl) => {
+    const r = el.getBoundingClientRect();
+    const cx = Math.round(r.left + r.width / 2);
+    const cy = Math.round(r.top + r.height / 2);
+    // Avoid clicking hidden/covered controls.
+    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return null;
+    const hitTop = document.elementFromPoint(cx, cy);
+    if (hitTop && hitTop !== el && !el.contains(hitTop) && !hitTop.contains(el)) return null;
+    const player = isYouTube ? el.closest(".html5-video-player") : null;
+    if (isYouTube && (!player || !player.classList.contains("ad-showing"))) return null;
+
+    // Try synthetic click first; verify 220ms later that YouTube/site actually dismissed the ad button!
+    try { el.click(); } catch {}
+    await new Promise((res) => setTimeout(res, 220));
+    const stillAd = isYouTube
+      ? !!(player && player.classList.contains("ad-showing") && el.isConnected && isVisibleBtn(el))
+      : !!(el.isConnected && isVisibleBtn(el));
+    if (!stillAd) {
+      return { ok: true, skipped: true, via: "extension", kind, label: lbl.slice(0, 40), url: location.href };
+    }
+    // Site ignored untrusted JS click (e.g. YouTube requires event.isTrusted) — return exact viewport coords for a real click.
+    return {
+      ok: true,
+      skipped: false,
+      needs_real_click: true,
+      via: "extension",
+      kind,
+      label: lbl.slice(0, 40),
+      x: cx,
+      y: cy,
+      inner_w: window.innerWidth,
+      inner_h: window.innerHeight,
+      dpr: window.devicePixelRatio || 1,
+      url: location.href,
+    };
+  };
+
+  if (isYouTube && !document.querySelector(".html5-video-player.ad-showing")) {
+    return { ok: true, skipped: false };
+  }
   for (const sel of adSelectors) {
     const el = document.querySelector(sel);
-    if (!el) continue;
-    const r = el.getBoundingClientRect();
-    const st = window.getComputedStyle(el);
-    if (r.width < 4 || r.height < 4 || st.visibility === "hidden" || st.display === "none" || parseFloat(st.opacity) < 0.05) continue;
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") continue;
-    const lbl = (el.getAttribute("aria-label") || el.innerText || "Skip Ad").replace(/\s+/g, " ").trim().slice(0, 40);
-    el.click();
-    return { ok: true, skipped: true, via: "extension", kind: "ad", label: lbl, url: location.href };
+    if (!isVisibleBtn(el)) continue;
+    const lbl = labelOf(el) || "Skip Ad";
+    if (isCountdown(lbl.toLowerCase())) continue;
+    const out = await tryTarget(el, "ad", lbl);
+    if (out) return out;
   }
   if (!hostOk) return { ok: true, skipped: false };
   for (const el of document.querySelectorAll('button,[role="button"]')) {
-    const r = el.getBoundingClientRect();
-    const st = window.getComputedStyle(el);
-    if (r.width < 4 || r.height < 4 || st.visibility === "hidden" || st.display === "none" || parseFloat(st.opacity) < 0.05) continue;
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") continue;
-    const lbl = (el.getAttribute("aria-label") || el.innerText || "").replace(/\s+/g, " ").trim();
+    if (!isVisibleBtn(el)) continue;
+    const lbl = labelOf(el);
     const low = lbl.toLowerCase();
-    if (low === "skip ad" || low === "skip ads" || low.startsWith("skip ad") || low === "skip") {
-      el.click();
-      return { ok: true, skipped: true, via: "extension", kind: "ad", label: lbl.slice(0, 40), url: location.href };
+    if (isCountdown(low)) continue;
+    if (low === "skip ad" || low === "skip ads" || low.startsWith("skip ad") || (low === "skip" && (!isYouTube || el.closest(".html5-video-player.ad-showing")))) {
+      const out = await tryTarget(el, "ad", lbl);
+      if (out) return out;
     }
     if (skipIntros && (low === "skip intro" || low === "skip recap" || low === "skip credits")) {
-      el.click();
-      return { ok: true, skipped: true, via: "extension", kind: "intro", label: lbl.slice(0, 40), url: location.href };
+      const out = await tryTarget(el, "intro", lbl);
+      if (out) return out;
     }
   }
   return { ok: true, skipped: false };
+}
+
+async function trustedClickInTab(tabId, x, y) {
+  if (!chrome.debugger || !tabId) return false;
+  const target = { tabId };
+  let attached = false;
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    attached = true;
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (attached) {
+      try {
+        await chrome.debugger.detach(target);
+      } catch {}
+    }
+  }
+}
+
+function domIsAdSkipStillOpen() {
+  const player = document.querySelector(".html5-video-player.ad-showing");
+  if (!player) return false;
+  const sels = [
+    "button.ytp-skip-ad-button",
+    "button.ytp-ad-skip-button",
+    "button.ytp-ad-skip-button-modern",
+    ".ytp-ad-skip-button-slot button",
+  ];
+  for (const sel of sels) {
+    const el = player.querySelector(sel);
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    const st = window.getComputedStyle(el);
+    if (r.width >= 12 && r.height >= 12 && st.visibility !== "hidden" && st.display !== "none" && parseFloat(st.opacity) >= 0.05) {
+      return true;
+    }
+  }
+  return false;
 }

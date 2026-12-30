@@ -219,6 +219,72 @@ def status(port: int = DEFAULT_PORT) -> dict:
         return {"ok": False, "connected": False, "error": str(exc)}
 
 
+def focus_tab(url: str = "", query: str = "", port: int = DEFAULT_PORT) -> dict:
+    """Activate an already-open CDP Chrome tab matching url/host or title instead of opening a duplicate."""
+    global _ACTIVE_TAB_ID
+    if not is_connected(port, timeout=0.2):
+        return {"ok": False, "focused_existing": False, "error": "CDP Chrome not connected"}
+    try:
+        pages = _list_pages(port)
+    except Exception as exc:
+        return {"ok": False, "focused_existing": False, "error": str(exc)}
+    norm_host = lambda h: str(h or "").lower().removeprefix("www.")
+    base_dom = lambda h: ".".join(norm_host(h).split(".")[-2:]) if len(norm_host(h).split(".")) >= 2 else norm_host(h)
+    target = None
+    safe_url = _safe_http_url(url) if url else None
+    if safe_url:
+        tp = urlparse(safe_url)
+        th = norm_host(tp.hostname)
+        tb = base_dom(th)
+        tpath = (tp.path or "/").rstrip("/") or "/"
+        is_root = tpath == "/" and not tp.query
+        for p in pages:
+            pu_raw = str(p.get("url") or "")
+            if not pu_raw.startswith(("http://", "https://")):
+                continue
+            pu = urlparse(pu_raw)
+            ppath = (pu.path or "/").rstrip("/") or "/"
+            if norm_host(pu.hostname) == th and ppath == tpath and pu.query == tp.query:
+                target = p
+                break
+        if target is None and is_root:
+            for p in pages:
+                pu_raw = str(p.get("url") or "")
+                if not pu_raw.startswith(("http://", "https://")):
+                    continue
+                ph = norm_host(urlparse(pu_raw).hostname)
+                if ph == th or ph.endswith("." + th) or (tb != "google.com" and base_dom(ph) == tb and len(th.split(".")) <= 2):
+                    target = p
+                    break
+    q_low = " ".join(str(query or "").strip().lower().split())
+    if target is None and len(q_low) >= 3:
+        import re as _re_ft
+        pat = _re_ft.compile(rf"\b{_re_ft.escape(q_low)}\b", _re_ft.I)
+        for p in pages:
+            title = str(p.get("title") or "")
+            if any(se in title.lower() for se in (" - google search", " - bing", " - duckduckgo", " - yahoo search")) and "search" not in q_low:
+                continue
+            if pat.search(title):
+                target = p
+                break
+    if target is None or not target.get("id"):
+        return {"ok": True, "focused_existing": False}
+    tid = str(target["id"])
+    try:
+        _HTTP.get(f"{_base_url(port)}/json/activate/{tid}", timeout=1.5)
+        _ACTIVE_TAB_ID = tid
+    except Exception as exc:
+        return {"ok": False, "focused_existing": False, "error": str(exc)}
+    return {
+        "ok": True,
+        "focused_existing": True,
+        "switched_to": str(target.get("title") or ""),
+        "url": str(target.get("url") or ""),
+        "tab_id": tid,
+        "via": "cdp",
+    }
+
+
 def open_browser(url: str = "", port: int = DEFAULT_PORT) -> dict:
     """Connect to existing localhost CDP Chrome or launch an isolated Jarvis Chrome window."""
     global _CHROME_PROC
@@ -252,6 +318,9 @@ def open_browser(url: str = "", port: int = DEFAULT_PORT) -> dict:
             else:
                 return {"ok": False, "error": f"Timed out waiting for Chrome CDP on {HOST}:{port}."}
         elif safe_url:
+            hit = focus_tab(url=safe_url, port=port)
+            if hit.get("ok") and hit.get("focused_existing"):
+                return hit
             return navigate(safe_url, port=port)
     info = status(port)
     info["profile"] = str(PROFILE_DIR)
@@ -1394,8 +1463,20 @@ def select_option(target: str | int, option_text: str, port: int = DEFAULT_PORT)
         return {"ok": False, "error": str(exc)}
 
 
-_SKIP_AD_JS = r"""((skipIntros) => {
-  const hostOk = /(youtube\.com|primevideo\.com|hotstar\.com|netflix\.com|twitch\.tv|jiocinema\.com|sonyliv\.com)/i.test(location.hostname || '');
+_SKIP_AD_JS = r"""(async (skipIntros) => {
+  const host = (location.hostname || '').toLowerCase();
+  const isYouTube = /(^|\.)youtube\.com$/.test(host);
+  const hostOk = /(youtube\.com|primevideo\.com|hotstar\.com|netflix\.com|twitch\.tv|jiocinema\.com|sonyliv\.com)/i.test(host);
+  const isVis = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const st = window.getComputedStyle(el);
+    if (r.width < 12 || r.height < 12 || st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    return true;
+  };
+  const labelOf = (el) => (el.getAttribute('aria-label') || el.innerText || '').replace(/\s+/g, ' ').trim();
+  const isCountdown = (low) => /\bskip\s+in\s+\d+/.test(low) || /^\d+\s*$/.test(low);
   const adSelectors = [
     'button.ytp-skip-ad-button',
     'button.ytp-ad-skip-button',
@@ -1406,33 +1487,44 @@ _SKIP_AD_JS = r"""((skipIntros) => {
     'button[aria-label*="Skip Ad" i]',
     'button[aria-label*="Skip ad" i]',
   ];
+  const tryEl = async (el, kind, lbl) => {
+    const r = el.getBoundingClientRect();
+    const cx = Math.round(r.left + r.width / 2);
+    const cy = Math.round(r.top + r.height / 2);
+    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return null;
+    const player = isYouTube ? el.closest('.html5-video-player') : null;
+    if (isYouTube && (!player || !player.classList.contains('ad-showing'))) return null;
+    try { el.click(); } catch {}
+    await new Promise((res) => setTimeout(res, 220));
+    const stillAd = isYouTube
+      ? !!(player && player.classList.contains('ad-showing') && el.isConnected && isVis(el))
+      : !!(el.isConnected && isVis(el));
+    if (!stillAd) return {ok: true, skipped: true, via: 'cdp', kind, label: lbl.slice(0, 40), url: location.href};
+    return {ok: true, skipped: false, needs_real_click: true, via: 'cdp', kind, label: lbl.slice(0, 40), x: cx, y: cy, url: location.href};
+  };
+  if (isYouTube && !document.querySelector('.html5-video-player.ad-showing')) return {ok: true, skipped: false};
   for (const sel of adSelectors) {
     const el = document.querySelector(sel);
-    if (!el) continue;
-    const r = el.getBoundingClientRect();
-    const st = window.getComputedStyle(el);
-    if (r.width < 4 || r.height < 4 || st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) continue;
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-    const lbl = (el.getAttribute('aria-label') || el.innerText || 'Skip Ad').replace(/\s+/g, ' ').trim().slice(0, 40);
-    el.click();
-    return {ok: true, skipped: true, via: 'cdp', kind: 'ad', label: lbl, url: location.href};
+    if (!isVis(el)) continue;
+    const lbl = labelOf(el) || 'Skip Ad';
+    if (isCountdown(lbl.toLowerCase())) continue;
+    const out = await tryEl(el, 'ad', lbl);
+    if (out) return out;
   }
   if (!hostOk) return {ok: true, skipped: false};
   const btns = Array.from(document.querySelectorAll('button,[role="button"]'));
   for (const el of btns) {
-    const r = el.getBoundingClientRect();
-    const st = window.getComputedStyle(el);
-    if (r.width < 4 || r.height < 4 || st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) continue;
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-    const lbl = (el.getAttribute('aria-label') || el.innerText || '').replace(/\s+/g, ' ').trim();
+    if (!isVis(el)) continue;
+    const lbl = labelOf(el);
     const low = lbl.toLowerCase();
-    if (low === 'skip ad' || low === 'skip ads' || low.startsWith('skip ad') || low === 'skip') {
-      el.click();
-      return {ok: true, skipped: true, via: 'cdp', kind: 'ad', label: lbl.slice(0, 40), url: location.href};
+    if (isCountdown(low)) continue;
+    if (low === 'skip ad' || low === 'skip ads' || low.startsWith('skip ad') || (low === 'skip' && (!isYouTube || el.closest('.html5-video-player.ad-showing')))) {
+      const out = await tryEl(el, 'ad', lbl);
+      if (out) return out;
     }
     if (skipIntros && (low === 'skip intro' || low === 'skip recap' || low === 'skip credits')) {
-      el.click();
-      return {ok: true, skipped: true, via: 'cdp', kind: 'intro', label: lbl.slice(0, 40), url: location.href};
+      const out = await tryEl(el, 'intro', lbl);
+      if (out) return out;
     }
   }
   return {ok: true, skipped: false};
@@ -1440,7 +1532,7 @@ _SKIP_AD_JS = r"""((skipIntros) => {
 
 
 def try_skip_ad(skip_intros: bool = False, port: int = DEFAULT_PORT) -> dict:
-    """Scan open CDP Chrome video tabs and click an active Skip Ad / Skip Intro button without stealing focus."""
+    """Scan open CDP Chrome video tabs and click an active Skip Ad / Skip Intro button (using trusted CDP mouse click if needed)."""
     if not is_connected(port, timeout=0.18):
         return {"ok": False, "skipped": False, "error": "CDP Chrome not connected"}
     try:
@@ -1457,12 +1549,34 @@ def try_skip_ad(skip_intros: bool = False, port: int = DEFAULT_PORT) -> dict:
         try:
             res = asyncio.run(_cdp_call(
                 ws_url,
-                [("Runtime.evaluate", {"expression": f"{_SKIP_AD_JS}({'true' if skip_intros else 'false'})", "returnByValue": True})],
-                timeout=1.5,
+                [("Runtime.evaluate", {"expression": f"{_SKIP_AD_JS}({'true' if skip_intros else 'false'})", "returnByValue": True, "awaitPromise": True})],
+                timeout=2.2,
             ))
             val = (res[0].get("result") or {}).get("value")
             if isinstance(val, dict) and val.get("skipped"):
                 return val
+            if isinstance(val, dict) and val.get("needs_real_click") and val.get("x") is not None and val.get("y") is not None:
+                cx, cy = float(val["x"]), float(val["y"])
+                asyncio.run(_cdp_call(
+                    ws_url,
+                    [
+                        ("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy}),
+                        ("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1}),
+                        ("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1}),
+                    ],
+                    timeout=1.5,
+                ))
+                time.sleep(0.22)
+                chk = asyncio.run(_cdp_call(
+                    ws_url,
+                    [("Runtime.evaluate", {"expression": "!!document.querySelector('.html5-video-player.ad-showing .ytp-skip-ad-button, .html5-video-player.ad-showing .ytp-ad-skip-button, .html5-video-player.ad-showing .ytp-ad-skip-button-modern')", "returnByValue": True})],
+                    timeout=1.2,
+                ))
+                still_open = bool((chk[0].get("result") or {}).get("value"))
+                if not still_open:
+                    val["skipped"] = True
+                    val["via"] = "cdp_trusted"
+                    return val
         except Exception:
             continue
     return {"ok": True, "skipped": False}

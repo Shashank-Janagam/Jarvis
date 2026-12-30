@@ -300,7 +300,7 @@ class SpeechPrefix(unittest.TestCase):
         self.assertEqual(j._early_app_match(["open randomsite.example and"]), ("", False))
 
     def test_early_open_site_only_uses_allowlist(self):
-        with patch.object(j.subprocess, "Popen") as popen,              patch.object(j.os, "startfile", create=True) as startfile,              patch.object(j, "_find_target_browser_window", return_value=None),              patch.object(j, "_find_browser_exe", return_value=r"C:\chrome.exe"),              patch.object(j, "_uia_fg_hwnd", return_value=41),              patch.object(j, "_desktop_idle_for_focus", return_value=True):
+        with patch.object(j.subprocess, "Popen") as popen,              patch.object(j.os, "startfile", create=True) as startfile,              patch.object(j, "_find_desktop_app_window", return_value=None),              patch.object(j.cdp, "is_connected", return_value=False),              patch.object(j, "_find_target_browser_window", return_value=None),              patch.object(j, "_find_browser_exe", return_value=r"C:\chrome.exe"),              patch.object(j, "_uia_fg_hwnd", return_value=41),              patch.object(j, "_desktop_idle_for_focus", return_value=True):
             j._early_open_site("https://evil.example", 41, threading.Event())
             popen.assert_not_called()
             startfile.assert_not_called()
@@ -834,3 +834,35 @@ class SpeechPrefix(unittest.TestCase):
                             APP_EXIT=threading.Event(),
                             GOAL_ACTIVE=threading.Event()):
             self.assertEqual(j._early_focus("chrome", 41, threading.Event()), 249)
+
+    def test_privacy_pause_detects_sensitive_live_screen_titles(self):
+        for sensitive in (
+            "Jarvis - Antigravity IDE - .env",
+            "1Password — Vault",
+            "HDFC Bank NetBanking - Google Chrome",
+            "Payments & Order Summary - Google Chrome",
+            "server_key.pem - Notepad",
+            "credentials.json - Visual Studio Code",
+            "Sign in to Microsoft - Google Chrome",
+        ):
+            self.assertTrue(j._is_sensitive_live_screen_title(sensitive), sensitive)
+        for safe in (
+            "Movie Tickets - BookMyShow - Google Chrome",
+            "YouTube - Google Chrome",
+            "WhatsApp",
+            "desktop_jarvis.py - Visual Studio Code",
+            "",
+        ):
+            self.assertFalse(j._is_sensitive_live_screen_title(safe), safe)
+
+    def test_netflix_edge_pwa_focuses_existing_window_instead_of_launching_new(self):
+        pwa = Mock(_hWnd=901, title="Netflix")
+        tab = Mock(_hWnd=902, title="Netflix - Google Chrome")
+        with patch.object(j, "_matching_windows", side_effect=lambda q, exclude_browsers=False: [] if exclude_browsers else [pwa, tab]), \
+             patch.object(j, "_window_class_and_exe", side_effect=lambda h: ("Chrome_WidgetWin_1", "msedge.exe" if h == 901 else "chrome.exe")):
+            hit = j._find_desktop_app_window("Netflix")
+            self.assertIs(hit, pwa)
+            cands = j._early_candidates("netflix")
+            self.assertEqual(cands, [pwa])
+            # Regular browser tab title must NOT be treated as a standalone PWA window.
+            self.assertFalse(j._is_app_pwa_window(tab, "netflix", "chrome.exe"))

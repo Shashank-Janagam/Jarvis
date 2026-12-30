@@ -995,6 +995,77 @@ class ChatWatchFixesTests(unittest.TestCase):
         self.assertIsNotNone(row2)
         self.assertEqual((row2["cx"], row2["cy"]), (499, 474))
 
+    def test_placeholder_firewall_and_google_search_grounding_in_watch_chat(self):
+        # Blocks @[your_username] and template placeholders, allows normal messages.
+        for bad in (
+            "It's @[your_username], sending it to you now!",
+            "Here is my email: <your_email>",
+            "Check [insert link] later",
+            "Reach me at user@example.com",
+            "Handle: your_username",
+        ):
+            self.assertTrue(dj._contains_unknown_placeholder(bad), bad)
+        for good in (
+            "Haan amma, intlo ne unna!",
+            "Today's weather in Hyderabad is 28°C.",
+            "Option [1] looks better.",
+            "Sent the resume PDF.",
+        ):
+            self.assertFalse(dj._contains_unknown_placeholder(good), good)
+
+        # Private queries MUST never be sent to Google Search grounding.
+        with patch.object(dj, "_post_fast_json_raw", side_effect=AssertionError("Must not search private info")):
+            self.assertEqual(dj._search_public_info_for_chat("what is my username"), "")
+            self.assertEqual(dj._search_public_info_for_chat("my otp code"), "")
+
+        # _generate_fast_chat_reply resolves SEARCH: once via Google Search grounding and composes the final reply.
+        seen_calls = []
+
+        def fake_fast(url, payload_builder, model_name, timeout=3.5):
+            seen_calls.append(model_name)
+            if len(seen_calls) == 1:
+                return {"candidates": [{"content": {"parts": [{"text": "SEARCH:weather in Hyderabad today"}]}}]}
+            return {"candidates": [{"content": {"parts": [{"text": "Amma, Hyderabad lo 28C undi, light hazy sunshine."}]}}]}
+
+        with patch.object(dj, "load_gemini_keys", return_value=["k1"]), \
+             patch.object(dj, "_safe_saved_user_facts", return_value=[]), \
+             patch.object(dj, "_post_fast_with_thinking_fallback", side_effect=fake_fast), \
+             patch.object(dj, "_search_public_info_for_chat", return_value="Hyderabad weather is 28C hazy sunshine.") as mock_srch:
+            ans = dj._generate_fast_chat_reply("Mummy", "Reply in Tenglish", "Weather ela undi?", [], [])
+        mock_srch.assert_called_once_with("weather in Hyderabad today")
+        self.assertEqual(ans, "Amma, Hyderabad lo 28C undi, light hazy sunshine.")
+
+        # _fast_plan_watch_reply converts UNKNOWN: or @[your_username] into needs_user_info (never sends!).
+        fake_st = {"header_contact": "Mummy", "messages": [{"text": "Send your insta username", "is_out": False, "sender": "", "cy": 800}]}
+        with patch.object(dj, "_read_whatsapp_structured_state", return_value=fake_st), \
+             patch.object(dj, "_generate_fast_chat_reply", return_value="It's @[your_username], sending it to you now!"):
+            plan = dj._fast_plan_watch_reply("Mummy", "Reply in Tenglish", "", [], "")
+        self.assertEqual(plan["action"], "needs_user_info")
+
+        # Hard firewall inside _watch_chat_worker blocks even a vision-mode placeholder reply.
+        notices = []
+        stop_ev = threading.Event()
+        with dj._WATCH_LOCK:
+            dj._WATCH_GEN += 1
+            my_gen = dj._WATCH_GEN
+        dj.WATCH_ACTIVE.set()
+        try:
+            with patch.object(dj, "_is_chat_window_active", return_value=True), \
+                 patch.object(dj, "_verify_chat_header_matches", return_value=(True, "Contact info Mummy")), \
+                 patch.object(dj, "_collect_notification_events", return_value=[]), \
+                 patch.object(dj, "_collect_chat_thread_lines", return_value=["What is your handle?"]), \
+                 patch.object(dj, "_chat_thread_thumb", return_value=None), \
+                 patch.object(dj, "capture_screen_jpeg_b64", return_value="img"), \
+                 patch.object(dj, "_fast_plan_watch_reply", return_value=None), \
+                 patch.object(dj, "_plan_chat_reply", return_value={"action": "reply", "incoming_message": "What is your handle?", "reply_text": "It's @[your_username], sending it to you now!"}), \
+                 patch.object(dj, "_send_chat_reply", side_effect=AssertionError("MUST NOT send placeholder reply!")), \
+                 patch.object(dj, "_emit_watch_notice", side_effect=lambda m: (notices.append(m), stop_ev.set() if "Blocked" in m else None)), \
+                 patch.object(dj, "_sleep_cancelable", side_effect=lambda *a, **kw: stop_ev.is_set()):
+                dj._watch_chat_worker("Mummy", "Reply casually", max_replies=0, max_minutes=1, poll_seconds=0.8, stop_event=stop_ev, my_gen=my_gen)
+        finally:
+            dj.WATCH_ACTIVE.clear()
+        self.assertTrue(any("Blocked sending unknown/placeholder" in n for n in notices), notices)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,13 +1,17 @@
 """Localhost-only WebSocket bridge connecting Jarvis to the unpacked standard Chrome extension.
 
-Listens on 127.0.0.1:9223 (never 0.0.0.0) and only accepts connections whose Origin is
-chrome-extension:// so arbitrary web pages cannot talk to Jarvis.
+Listens on 127.0.0.1:9223 (never 0.0.0.0), requires a non-empty chrome-extension:// Origin
+(optional exact match via JARVIS_EXT_ORIGIN), and authenticates the hello handshake with a
+per-user pairing token stored outside OneDrive (%APPDATA%\\Jarvis-Beta\\ext_bridge_token.txt).
 """
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
+import pathlib
+import secrets
 import threading
 import time
 import uuid
@@ -20,11 +24,96 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = int(os.getenv("JARVIS_EXT_PORT", "9223").strip() or "9223")
 
 
-class ExtensionBridge:
-    """Thread-safe sync facade over a single connected MV3 Chrome extension WebSocket."""
+def default_token_path() -> pathlib.Path:
+    base = os.environ.get("APPDATA")
+    if base:
+        return pathlib.Path(base) / "Jarvis-Beta" / "ext_bridge_token.txt"
+    return pathlib.Path.home() / ".jarvis_ext_token"
 
-    def __init__(self, port: int = DEFAULT_PORT) -> None:
+
+def get_or_create_bridge_token(path: pathlib.Path | None = None) -> tuple[str, pathlib.Path]:
+    """Load JARVIS_EXT_TOKEN or persist a random per-user token outside the repo/OneDrive."""
+    env_tok = os.getenv("JARVIS_EXT_TOKEN", "").strip()
+    tok_path = path or default_token_path()
+    if env_tok:
+        return env_tok, tok_path
+    try:
+        if tok_path.is_file():
+            existing = tok_path.read_text(encoding="utf-8").strip()
+            if len(existing) >= 16:
+                return existing, tok_path
+    except Exception:
+        pass
+    tok = secrets.token_urlsafe(32)
+    try:
+        tok_path.parent.mkdir(parents=True, exist_ok=True)
+        tok_path.write_text(tok, encoding="utf-8")
+        try:
+            os.chmod(tok_path, 0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return tok, tok_path
+
+
+def rotate_bridge_token(path: pathlib.Path | None = None) -> tuple[str, pathlib.Path]:
+    """Generate and persist a brand-new random pairing token outside OneDrive."""
+    tok_path = path or default_token_path()
+    tok = secrets.token_urlsafe(32)
+    try:
+        tok_path.parent.mkdir(parents=True, exist_ok=True)
+        tok_path.write_text(tok, encoding="utf-8")
+        try:
+            os.chmod(tok_path, 0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return tok, tok_path
+
+
+def resolve_extension_dir() -> pathlib.Path:
+    """Return a persistent chrome_extension folder path (copying out of PyInstaller temp dir when frozen)."""
+    import shutil
+    import sys
+
+    src = pathlib.Path(__file__).resolve().parent / "chrome_extension"
+    if not getattr(sys, "frozen", False):
+        return src
+    meipass = getattr(sys, "_MEIPASS", None)
+    bundled = (pathlib.Path(meipass) / "chrome_extension") if meipass else src
+    dest = default_token_path().parent / "chrome_extension"
+    if bundled.is_dir():
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            for item in bundled.iterdir():
+                if item.is_file():
+                    target = dest / item.name
+                    if not target.exists() or target.read_bytes() != item.read_bytes():
+                        shutil.copy2(item, target)
+            return dest
+        except Exception:
+            return bundled
+    return src
+
+
+class ExtensionBridge:
+    """Thread-safe sync facade over a single authenticated MV3 Chrome extension WebSocket."""
+
+    def __init__(self, port: int = DEFAULT_PORT, token: str | None = None, allowed_origin: str | None = None) -> None:
         self.port = port
+        if token is not None:
+            self._token = str(token).strip()
+            self.token_path = default_token_path()
+        else:
+            self._token, self.token_path = get_or_create_bridge_token()
+        self._allowed_origin = (
+            str(allowed_origin).strip().lower()
+            if allowed_origin is not None
+            else os.getenv("JARVIS_EXT_ORIGIN", "").strip().lower()
+        )
+        self._last_reject_log_ts = 0.0
         self._lock = threading.Lock()
         self._started = False
         self._thread: threading.Thread | None = None
@@ -33,6 +122,21 @@ class ExtensionBridge:
         self._ws = None
         self._pending: dict[str, tuple[threading.Event, dict]] = {}
         self._ext_info: dict = {}
+
+    def set_token(self, new_token: str) -> None:
+        """Hot-swap the active pairing token (drops any previously connected socket so it must re-auth)."""
+        tok = str(new_token or "").strip()
+        with self._lock:
+            self._token = tok
+            old_ws = self._ws
+            loop = self._loop
+        if old_ws is not None and loop is not None and loop.is_running():
+            async def _drop():
+                try:
+                    await old_ws.close(code=1008, reason="Pairing token rotated")
+                except Exception:
+                    pass
+            loop.call_soon_threadsafe(lambda: asyncio.create_task(_drop()))
 
     def start(self) -> bool:
         with self._lock:
@@ -80,16 +184,52 @@ class ExtensionBridge:
             loop.close()
 
     async def _serve(self, ready: threading.Event, stop_ev: asyncio.Event) -> None:
+        def _log_reject(why: str) -> None:
+            now = time.monotonic()
+            if (now - self._last_reject_log_ts) >= 15.0:
+                self._last_reject_log_ts = now
+                print(f"[EXT] Rejected unauthorized connection ({why}). Token file: {self.token_path}", flush=True)
+
         async def handler(ws):
             req = getattr(ws, "request", None)
             headers = getattr(req, "headers", None) if req is not None else getattr(ws, "request_headers", {})
-            origin = str(headers.get("Origin", "") if headers else "")
-            if origin and not origin.startswith("chrome-extension://"):
-                await ws.close(code=1008, reason="Only chrome-extension:// allowed")
+            origin = str(headers.get("Origin", "") if headers else "").strip()
+            origin_low = origin.lower()
+            if not origin_low.startswith("chrome-extension://"):
+                _log_reject("missing or non-extension Origin")
+                await ws.close(code=1008, reason="chrome-extension:// Origin required")
                 return
+            if self._allowed_origin and origin_low != self._allowed_origin:
+                _log_reject("disallowed extension Origin")
+                await ws.close(code=1008, reason="Extension Origin not allowed")
+                return
+
+            # Require authenticated hello BEFORE replacing self._ws so unauthorized sockets cannot hijack or kick the real extension.
+            try:
+                raw_hello = await asyncio.wait_for(ws.recv(), timeout=3.0)
+                hello = json.loads(raw_hello)
+            except Exception:
+                _log_reject("missing or invalid hello handshake")
+                await ws.close(code=1008, reason="Authentication hello required")
+                return
+            if not isinstance(hello, dict) or hello.get("type") != "hello":
+                _log_reject("first frame was not hello")
+                await ws.close(code=1008, reason="Authentication hello required")
+                return
+            got_tok = hello.get("token")
+            if not self._token or not isinstance(got_tok, str) or not hmac.compare_digest(got_tok.strip(), self._token):
+                _log_reject("invalid pairing token")
+                await ws.close(code=1008, reason="Invalid pairing token")
+                return
+
+            en = bool(hello.get("enabled", True))
             with self._lock:
                 old_ws = self._ws
                 self._ws = ws
+                self._ext_info = {
+                    "version": str(hello.get("version") or ""),
+                    "enabled": en,
+                }
             if old_ws is not None and old_ws is not ws:
                 try:
                     await old_ws.close()
@@ -98,6 +238,8 @@ class ExtensionBridge:
                 print("[EXT] Standard Chrome extension RECONNECTED (replaced previous socket).", flush=True)
             else:
                 print("[EXT] Standard Chrome extension CONNECTED — direct DOM mode ACTIVE.", flush=True)
+            if not en:
+                print("[EXT] Extension is PAUSED from its popup — enable it to activate DOM/Decision mode.", flush=True)
             disc_reason = ""
             try:
                 async for raw in ws:
@@ -202,8 +344,23 @@ class ExtensionBridge:
         res.setdefault("connected", bool(res.get("ok")))
         return res
 
+    def focus_tab(self, url: str = "", query: str = "", port: int = 0) -> dict:
+        if not self.is_connected():
+            return {"ok": False, "focused_existing": False, "error": "Extension not connected"}
+        safe_url = ""
+        if url:
+            safe_url = cdp._safe_http_url(url) or ""
+            if not safe_url:
+                return {"ok": False, "focused_existing": False, "error": f"Invalid URL: {url!r}"}
+        res = self._call("focus_tab", {"url": safe_url, "query": str(query or "").strip()}, timeout=2.5)
+        res["via"] = "extension"
+        return res
+
     def open_browser(self, url: str = "", port: int = 0) -> dict:
         if url:
+            hit = self.focus_tab(url=url)
+            if hit.get("ok") and hit.get("focused_existing"):
+                return hit
             return self.navigate(url)
         return self.status()
 
@@ -340,6 +497,13 @@ class WebDomFacade:
     def open_browser(self, url: str = "", port: int = 0) -> dict:
         return self._active().open_browser(url)
 
+    def focus_tab(self, url: str = "", query: str = "", port: int = 0) -> dict:
+        if self.ext.is_connected():
+            res = self.ext.focus_tab(url=url, query=query)
+            if res.get("ok") and res.get("focused_existing"):
+                return res
+        return self.cdp.focus_tab(url=url, query=query, port=port or self.cdp.DEFAULT_PORT)
+
     def navigate(self, url: str, port: int = 0) -> dict:
         return self._active().navigate(url)
 
@@ -377,11 +541,29 @@ class WebDomFacade:
         return self._active().fill_form(profile, overwrite=overwrite)
 
     def try_skip_ad(self, skip_intros: bool = False, port: int = 0) -> dict:
+        ext_res = None
         if self.ext.is_connected():
             res = self.ext.try_skip_ad(skip_intros=skip_intros)
             if res.get("ok") and res.get("skipped"):
                 return res
-        return self.cdp.try_skip_ad(skip_intros=skip_intros, port=port or self.cdp.DEFAULT_PORT)
+            if res.get("ok") and res.get("needs_real_click"):
+                ext_res = res
+        cdp_res = self.cdp.try_skip_ad(skip_intros=skip_intros, port=port or self.cdp.DEFAULT_PORT)
+        if cdp_res.get("ok") and cdp_res.get("skipped"):
+            return cdp_res
+        if ext_res is not None:
+            return ext_res
+        return cdp_res
 
     def site_search_url(self, site: str, query: str) -> str | None:
         return self.cdp.site_search_url(site, query)
+
+
+if __name__ == "__main__":
+    import sys
+
+    tok, tok_path = get_or_create_bridge_token()
+    if "--show-token" in sys.argv:
+        print(tok)
+    else:
+        print(f"Token file: {tok_path} (run with --show-token to display)")

@@ -14,6 +14,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import jarvis_config
+import jarvis_ext_bridge
 import jarvis_file_index
 import jarvis_state
 
@@ -1003,6 +1004,47 @@ class JarvisSettingsWindow:
         self._state_path_lbl = tk.Label(gen_card, text="", bg=SURFACE, fg=MUTED, font=("Consolas", -px(13)), anchor="w", wraplength=px(550), justify="left")
         self._state_path_lbl.pack(fill="x", pady=(px(8), 0))
 
+        ext_card = _card(page, "Chrome Extension Setup (Share / Pair)")
+        self._ext_status_lbl = tk.Label(ext_card, text="", bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(13)), anchor="w")
+        self._ext_status_lbl.pack(fill="x", pady=(0, px(6)))
+
+        tk.Label(ext_card, text="Extension folder (load unpacked in Chrome):", bg=SURFACE, fg=TEXT, font=("Segoe UI Semibold", -px(12)), anchor="w").pack(fill="x")
+        self._ext_path_lbl = tk.Label(ext_card, text="", bg=SURFACE, fg=MUTED, font=("Consolas", -px(12)), anchor="w", wraplength=px(550), justify="left")
+        self._ext_path_lbl.pack(fill="x", pady=(px(2), px(6)))
+
+        ep_row = tk.Frame(ext_card, bg=SURFACE)
+        ep_row.pack(fill="x", pady=(0, px(10)))
+        _btn(ep_row, "Copy Path", self._copy_ext_path, kind="muted", padx=10, pady=4).pack(side="left")
+        _btn(ep_row, "Open Folder", self._open_ext_folder, kind="muted", padx=10, pady=4).pack(side="left", padx=(px(8), 0))
+        _btn(ep_row, "Copy chrome://extensions", self._copy_chrome_ext_url, kind="muted", padx=10, pady=4).pack(side="left", padx=(px(8), 0))
+        _btn(ep_row, "Refresh", self._load_general, kind="muted", padx=10, pady=4).pack(side="right")
+
+        tk.Label(ext_card, text="Pairing token (paste once into the extension popup):", bg=SURFACE, fg=TEXT, font=("Segoe UI Semibold", -px(12)), anchor="w").pack(fill="x")
+        self._ext_token_visible = False
+        self._ext_tok_lbl = tk.Label(ext_card, text="••••••••••••", bg=SURFACE, fg=MUTED, font=("Consolas", -px(12)), anchor="w", wraplength=px(550), justify="left")
+        self._ext_tok_lbl.pack(fill="x", pady=(px(2), px(6)))
+
+        et_row = tk.Frame(ext_card, bg=SURFACE)
+        et_row.pack(fill="x", pady=(0, px(10)))
+        _btn(et_row, "Copy Token", self._copy_ext_token, kind="primary", padx=12, pady=4).pack(side="left")
+        self._ext_tok_toggle_btn = _btn(et_row, "Show", self._toggle_ext_token, kind="muted", padx=10, pady=4)
+        self._ext_tok_toggle_btn.pack(side="left", padx=(px(8), 0))
+        _btn(et_row, "Regenerate", self._regenerate_ext_token, kind="muted", padx=10, pady=4).pack(side="left", padx=(px(8), 0))
+
+        self._ext_tok_path_lbl = tk.Label(ext_card, text="", bg=SURFACE, fg=MUTED, font=("Consolas", -px(11)), anchor="w", wraplength=px(550), justify="left")
+        self._ext_tok_path_lbl.pack(fill="x", pady=(0, px(6)))
+        tk.Label(
+            ext_card,
+            text=(
+                "How to link:\n"
+                "1. Open chrome://extensions in Chrome and turn on Developer mode (top-right).\n"
+                "2. Click 'Load unpacked' and select the Extension folder above.\n"
+                "3. Click 'Copy Token', open the Jarvis DOM Bridge toolbar icon, paste, and click Save.\n"
+                "4. Badge turns green ON. (Each friend gets their own unique token automatically.)"
+            ),
+            bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(12)), anchor="w", wraplength=px(550), justify="left",
+        ).pack(fill="x")
+
         dz = _card(page)
         dz.pack(fill="x", pady=(px(6), 0))
         tk.Label(dz, text="Clear All Memory & Reset", bg=BG, fg=TEXT, font=("Segoe UI Semibold", -px(15)), anchor="w").pack(fill="x")
@@ -1037,12 +1079,72 @@ class JarvisSettingsWindow:
             ext = getattr(dj, "EXT_BRIDGE", None)
             if ext is not None and ext.is_connected():
                 self._bridge_lbl.configure(text=f"Chrome DOM: Standard extension CONNECTED (127.0.0.1:{ext.port})", fg=SUCCESS_TEXT)
+                self._ext_status_lbl.configure(text=f"Status: CONNECTED (127.0.0.1:{ext.port})", fg=SUCCESS_TEXT)
             else:
-                self._bridge_lbl.configure(text="Chrome DOM: Extension not connected (load chrome_extension/ or use Launch Fast Chrome.bat)", fg=MUTED)
+                self._bridge_lbl.configure(text="Chrome DOM: Extension not connected (see Chrome Extension Setup below)", fg=MUTED)
+                self._ext_status_lbl.configure(text="Status: Waiting for pairing / not connected", fg=MUTED)
         else:
             self._bridge_lbl.configure(text="Chrome DOM: Live status shown when desktop_jarvis.py is running.", fg=MUTED)
+            self._ext_status_lbl.configure(text="Status: Shown live when Jarvis is running.", fg=MUTED)
+        ext_dir = jarvis_ext_bridge.resolve_extension_dir()
+        tok, tok_path = jarvis_ext_bridge.get_or_create_bridge_token()
+        self._ext_path_lbl.configure(text=str(ext_dir))
+        self._ext_tok_path_lbl.configure(text=f"Token file: {tok_path}")
+        if self._ext_token_visible:
+            self._ext_tok_lbl.configure(text=tok, fg=TEXT)
+        else:
+            self._ext_tok_lbl.configure(text="•" * min(32, max(12, len(tok))), fg=MUTED)
+        self._ext_tok_toggle_btn.configure(text="Hide" if self._ext_token_visible else "Show")
         p = jarvis_state.STATE.path() or jarvis_state.default_state_path()
         self._state_path_lbl.configure(text=f"State file: {p}")
+
+    def _copy_to_clipboard(self, text: str, ok_msg: str) -> None:
+        try:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(text)
+            self.win.update_idletasks()
+            self._set_status(ok_msg, ok=True)
+        except Exception as exc:
+            self._set_status(f"Clipboard error: {exc}", ok=False)
+
+    def _copy_ext_path(self) -> None:
+        self._copy_to_clipboard(str(jarvis_ext_bridge.resolve_extension_dir()), "Extension folder path copied.")
+
+    def _open_ext_folder(self) -> None:
+        folder = jarvis_ext_bridge.resolve_extension_dir()
+        if not folder.is_dir():
+            self._set_status(f"Extension folder not found: {folder}", ok=False)
+            return
+        try:
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        except Exception:
+            subprocess.Popen(["explorer", str(folder)])
+
+    def _copy_chrome_ext_url(self) -> None:
+        self._copy_to_clipboard("chrome://extensions", "Copied chrome://extensions — paste into Chrome's address bar.")
+
+    def _copy_ext_token(self) -> None:
+        tok, _ = jarvis_ext_bridge.get_or_create_bridge_token()
+        self._copy_to_clipboard(tok, "Pairing token copied — paste into Jarvis DOM Bridge popup and click Save.")
+
+    def _toggle_ext_token(self) -> None:
+        self._ext_token_visible = not self._ext_token_visible
+        self._load_general()
+
+    def _regenerate_ext_token(self) -> None:
+        if not messagebox.askyesno(
+            "Regenerate Pairing Token",
+            "Generate a new Chrome extension pairing token? Any currently paired Chrome extension will disconnect until you paste the new token.",
+            parent=self.win,
+        ):
+            return
+        tok, _ = jarvis_ext_bridge.rotate_bridge_token()
+        dj = _get_dj()
+        ext = getattr(dj, "EXT_BRIDGE", None) if dj is not None else None
+        if ext is not None and hasattr(ext, "set_token"):
+            ext.set_token(tok)
+        self._load_general()
+        self._copy_to_clipboard(tok, "New pairing token generated & copied. Paste it into the extension popup and click Save.")
 
     def _stop_active_task(self) -> None:
         dj = _get_dj()

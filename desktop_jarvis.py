@@ -1459,6 +1459,21 @@ def _stop_ocr_worker():
             pass
 
 
+import re as _re_priv
+
+_EXTRA_SENSITIVE_TITLE_RE = _re_priv.compile(
+    r"(?:\.(?:pem|key|pfx|p12|kdbx)\b|\bid_(?:rsa|ed25519)\b|\bcredentials\.json\b)",
+    _re_priv.I,
+)
+
+
+def _is_sensitive_live_screen_title(title: str) -> bool:
+    """Return True when the active window may show secrets, passwords, banking, or checkout data."""
+    if not title:
+        return False
+    return mon.is_sensitive_window(title) or bool(_EXTRA_SENSITIVE_TITLE_RE.search(title))
+
+
 def _ensure_ocr_worker(ready_timeout: float = 5.0) -> bool:
     """Start the persistent Windows.Media.Ocr worker process if not already running."""
     import queue
@@ -3904,14 +3919,14 @@ Your job is to watch for genuinely NEW incoming messages from the specified CONT
 Return STRICT JSON:
 {
   "thought": "Brief check of the chat header, latest incoming bubble vs outgoing bubble, and whether it is NEW.",
-  "action": "reply | send_file | wait | wrong_chat | done | failed",
+  "action": "reply | send_file | needs_user_info | wait | wrong_chat | done | failed",
   "incoming_message": "Exact text of the newest incoming message from CONTACT (empty if none)",
   "reply_text": "Message text (for 'reply') or optional short caption (for 'send_file')",
   "file_query": "Filename or content phrase to search in allowed folders (required ONLY when action is 'send_file')",
   "file_types": "Optional extension filter like 'pdf', 'docx', 'pptx', 'xlsx', 'image', 'video', 'png', 'jpg', 'mp4' (for 'send_file')",
   "input_x": 600,
   "input_y": 930,
-  "summary": "Short status summary (required when action is 'done' or 'failed')"
+  "summary": "Short status summary (required when action is 'done', 'failed', or 'needs_user_info')"
 }
 
 Rules:
@@ -3922,6 +3937,7 @@ Rules:
 5. COMPOSER COORDINATES: Include approximate normalized (0..1000) coordinates of the message input box in input_x, input_y as fallback.
 6. SAFETY: Never share passwords, OTPs, bank/card details, money transfers, or risky unapproved commitments.
 7. SENDING DOCUMENTS: ONLY when GOAL allows sending documents/files AND CONTACT clearly requests a specific document/file (e.g. 'send your Infosys resume', 'share the review 1 ppt'), return action="send_file" with file_query (and optional file_types + optional short caption in reply_text). Never send secrets (.env, keys, credentials) or guess when GOAL does not allow file sharing.
+8. NEVER GUESS OR SEND PLACEHOLDERS: Never output template placeholders like [your_username], [insert link], <handle>, TBD, or fake facts, and never say "sending it now" without actually sending. If a required personal fact is missing, return action="needs_user_info" with summary naming the missing detail instead of replying.
 """
 
 
@@ -4126,14 +4142,129 @@ def _check_visual_condition(condition: str, target: str = "") -> tuple[bool, str
     return False, ""
 
 
+_PLACEHOLDER_REPLY_RE = _re_priv.compile(
+    r"(?:"
+    r"\[(?:your[_ ][^\]]+|insert[^\]]*|fill[^\]]*|add[^\]]*|enter[^\]]*|placeholder[^\]]*|"
+    r"username|user[_ ]?id|handle|email|phone|number|mobile|address|link|url|name|date|time|otp|code|password|account|detail[s]?)\]"
+    r"|<(?:\s*your[_ ][^>]+|username|user[_ ]?id|handle|email|phone|number|address|link|url|name|placeholder[^>]*)\s*>"
+    r"|\{\s*(?:your[_ ][^}]+|username|handle|email|phone|address|link|url|name)\s*\}"
+    r"|\byour_(?:username|handle|email|phone|name|address|link|url|id)\b"
+    r"|\b(?:insert_[a-z0-9_]+|replace_with_[a-z0-9_]+)\b"
+    r"|\b(?:example\.com|yourname@|you@example)\b"
+    r")",
+    _re_priv.I,
+)
+_PRIVATE_SEARCH_QUERY_RE = _re_priv.compile(
+    r"\b(?:my\s+(?:username|handle|password|otp|pin|cvv|email|phone|number|address|bank|card|account|salary|aadhaar|pan|token|api\s*key)|"
+    r"password|otp|cvv|api[_\s]?key|private[_\s]?key|secret[_\s]?key)\b",
+    _re_priv.I,
+)
+_MEM_SECRET_RE = _re_priv.compile(r"\b(?:password|passwd|pwd|otp|cvv|pin|card|bank|upi|secret|token|api[_\s]?key|private[_\s]?key)\b", _re_priv.I)
+
+
+def _contains_unknown_placeholder(text: str) -> bool:
+    """Detect template placeholders like @[your_username], <handle>, or example.com before sending."""
+    s = str(text or "").strip()
+    if not s:
+        return False
+    return bool(_PLACEHOLDER_REPLY_RE.search(s))
+
+
+def _get_search_models() -> list[str]:
+    explicit = _parse_model_list(os.getenv("DESKTOP_SEARCH_MODELS", "gemini-2.5-flash-lite"))
+    if len(explicit) == 1 and explicit[0].lower() in ("none", "off", "false", "0"):
+        return []
+    return explicit or ["gemini-2.5-flash-lite"]
+
+
+def _safe_saved_user_facts(limit: int = 12) -> list[str]:
+    """Return non-sensitive user memories so watch_chat knows real saved facts instead of guessing."""
+    try:
+        prefs = list((state_store.STATE.list_memories() or {}).get("preferences") or [])
+    except Exception:
+        return []
+    out: list[str] = []
+    for m in prefs[-limit:]:
+        k = str(m.get("key") or "").strip()
+        v = str(m.get("value") or "").strip()
+        if not v:
+            continue
+        line = f"{k}: {v}" if k else v
+        if _MEM_SECRET_RE.search(line):
+            continue
+        try:
+            line = file_index.mask_sensitive_text(line)
+        except Exception:
+            pass
+        if "[REDACTED" in line:
+            continue
+        out.append(line[:120])
+    return out
+
+
+def _search_public_info_for_chat(query: str) -> str:
+    """Run Google Search grounding (gemini-2.5-flash-lite) for public facts only; never send private queries."""
+    import urllib.error
+
+    q = " ".join(str(query or "").split())[:220]
+    if not q or _PRIVATE_SEARCH_QUERY_RE.search(q):
+        return ""
+    models = _get_search_models()
+    if not models:
+        return ""
+    keys = load_gemini_keys()
+    raw_order = _planner_ordered_keys(keys, advance=True)
+    routes = _planner_route_candidates(raw_order, models)
+    body = json.dumps({
+        "systemInstruction": {"parts": [{"text": (
+            "Use Google Search to find accurate, current public facts for the query. "
+            "Answer concisely in 1-2 plain factual sentences. If not found reliably, reply strictly NOT_FOUND."
+        )}]},
+        "contents": [{"role": "user", "parts": [{"text": q}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 128},
+    }).encode("utf-8")
+    bad_keys: set[int] = set()
+    for key_idx, api_key, model_name in routes:
+        if key_idx in bad_keys or APP_EXIT.is_set():
+            continue
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        t0 = time.perf_counter()
+        try:
+            data = _post_fast_json_raw(url, body, timeout=6.0)
+            cand = (data.get("candidates") or [{}])[0]
+            txt = "".join(str(p.get("text") or "") for p in ((cand.get("content") or {}).get("parts") or [])).strip()
+            _planner_record_latency(api_key, model_name, time.perf_counter() - t0)
+            if not txt or "NOT_FOUND" in txt.upper() or _contains_unknown_placeholder(txt):
+                return ""
+            print(f"[WATCH SEARCH] '{q}' -> {model_name} ({int((time.perf_counter()-t0)*1000)}ms)", flush=True)
+            return txt[:400]
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                bad_keys.add(key_idx)
+                _planner_mark_cooldown(api_key, model_name, 300.0)
+            elif e.code in (429, 503):
+                _planner_mark_cooldown(api_key, model_name, 60.0)
+            continue
+        except (TimeoutError, OSError):
+            _planner_mark_cooldown(api_key, model_name, 20.0)
+            continue
+        except Exception:
+            continue
+    return ""
+
+
 def _generate_fast_chat_reply(
     contact: str,
     goal: str,
     incoming_text: str,
     recent_dialogue: list[str],
     transcript: list[dict],
+    *,
+    search_context: str = "",
+    allow_search: bool = True,
 ) -> str:
-    """Text-only fast reply via flash-lite (minimal thinking, maxOutputTokens=96, 3.5s timeout)."""
+    """Text-only fast reply via flash-lite (uses saved non-secret facts, optional Google Search grounding, never guesses)."""
     import urllib.error
 
     keys = load_gemini_keys()
@@ -4141,9 +4272,14 @@ def _generate_fast_chat_reply(
     candidates = _get_fast_models()
     routes = _planner_route_candidates(raw_order, candidates)
     ctx_lines = recent_dialogue[-6:] or [f"{'You' if m.get('from')=='me' else contact}: {m.get('text','')}" for m in transcript[-6:]]
+    facts = _safe_saved_user_facts()
+    facts_block = ("Saved user facts:\n" + "\n".join(facts) + "\n") if facts else ""
+    search_block = (f"Verified Google Search info:\n{search_context}\n") if search_context else ""
     prompt = (
         f"Contact: {contact}\n"
         f"Goal/tone: {goal}\n"
+        f"{facts_block}"
+        f"{search_block}"
         f"Recent messages:\n" + "\n".join(ctx_lines) + "\n"
         f"Latest incoming message from {contact}: {incoming_text}\n"
         "Write ONLY the exact short reply message to send (1 concise natural sentence, no quotes, no prefixes). "
@@ -4151,12 +4287,21 @@ def _generate_fast_chat_reply(
     )
 
     def _mk_body(mn: str) -> bytes:
-        cfg: dict = {"temperature": 0.45, "maxOutputTokens": 96}
+        cfg: dict = {"temperature": 0.35, "maxOutputTokens": 96}
         level = os.getenv("DESKTOP_PLANNER_THINKING_LEVEL", "minimal").strip().lower()
         if level and level not in ("off", "none", "default") and mn.startswith("gemini-3") and mn not in _NO_THINKING_CONFIG_MODELS:
             cfg["thinkingConfig"] = {"thinkingLevel": level}
         return json.dumps({
-            "systemInstruction": {"parts": [{"text": "You reply concisely and naturally on WhatsApp following the user's exact goal and language/tone. Never invent private facts, OTPs, or commitments. NEVER pretend you sent a file or reply with just a filename like 'Here is the file: foo.pdf'. If the contact is asking for or selecting a file/document, reply strictly SEND_FILE:<exact filename or topic>."}]},
+            "systemInstruction": {"parts": [{"text": (
+                "You reply concisely and naturally on WhatsApp following the user's exact goal and language/tone. "
+                "Never invent private facts, usernames, links, OTPs, or commitments. "
+                "NEVER use placeholders like [your_username], <handle>, TBD, or say 'sending it now' unless actually using SEND_FILE:. "
+                "If the contact is asking for or selecting a file/document, reply strictly SEND_FILE:<exact filename or topic>. "
+                "If answering requires a PUBLIC fact you do not know right now (weather, news, scores, movie timings, store hours, public info/links), "
+                "reply strictly SEARCH:<concise public Google search query>. "
+                "If answering requires PRIVATE/PERSONAL info NOT listed in Saved user facts or Recent messages (e.g. user's own username, phone, email, address, schedule, OTP, password), "
+                "reply strictly UNKNOWN:<short name of missing info>."
+            )}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": cfg,
         }).encode("utf-8")
@@ -4174,6 +4319,26 @@ def _generate_fast_chat_reply(
             _planner_record_latency(api_key, model_name, time.perf_counter() - t0)
             if not txt or txt.upper() == "WAIT":
                 return ""
+            if txt.upper().startswith("SEARCH:"):
+                q_pub = txt.split(":", 1)[1].strip()
+                if not allow_search:
+                    return f"UNKNOWN:{q_pub or 'public info'}"
+                found = _search_public_info_for_chat(q_pub)
+                if not found:
+                    return f"UNKNOWN:{q_pub or 'search result'}"
+                return _generate_fast_chat_reply(
+                    contact,
+                    goal,
+                    incoming_text,
+                    recent_dialogue,
+                    transcript,
+                    search_context=found,
+                    allow_search=False,
+                )
+            if txt.upper().startswith("UNKNOWN:"):
+                return txt[:160]
+            if _contains_unknown_placeholder(txt):
+                return "UNKNOWN:missing real value (placeholder blocked)"
             return txt[:240]
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
@@ -4384,6 +4549,13 @@ def _fast_plan_watch_reply(
     rep = _generate_fast_chat_reply(contact, goal, inc_txt, recent_dialogue, transcript)
     if not rep:
         return None
+    if rep.upper().startswith("UNKNOWN:") or _contains_unknown_placeholder(rep):
+        miss = rep.split(":", 1)[1].strip() if rep.upper().startswith("UNKNOWN:") else "unknown placeholder blocked"
+        return {
+            "action": "needs_user_info",
+            "incoming_message": inc_txt,
+            "summary": miss or "requested personal info",
+        }
     # 2. Never send just a filename as plain text — intercept SEND_FILE:<q> or 'Here is the file: Foo.pdf'!
     intercept_fn = downloads_mod.extract_filename_from_reply_text(rep)
     if intercept_fn:
@@ -5457,7 +5629,22 @@ def _watch_chat_worker(
                     elif err_c == "Cancelled":
                         return False, True
                 return False, False
+            if act == "needs_user_info":
+                if norm_in and norm_in == last_incoming_norm:
+                    return False, False
+                if inc:
+                    last_incoming_norm = norm_in
+                miss_msg = summ or rep or "requested info"
+                print(f"[WATCH] Skipped reply to {contact} — missing real info ({miss_msg}).", flush=True)
+                _emit_watch_notice(f"Didn't reply to {contact} — I don't know: {miss_msg}. Please tell me or reply manually.")
+                return False, False
             if act == "reply" and rep:
+                if _contains_unknown_placeholder(rep):
+                    if inc:
+                        last_incoming_norm = norm_in
+                    print(f"[WATCH] Blocked placeholder reply to {contact}: {rep}", flush=True)
+                    _emit_watch_notice(f"Blocked sending unknown/placeholder reply to {contact}. Please reply manually or share the real detail.")
+                    return False, False
                 if (norm_in and norm_in == last_incoming_norm) or (time.monotonic() - last_sent_reply_ts) < 3.0:
                     return False, False
                 ok_s, err_s = _send_chat_reply(
@@ -7288,14 +7475,32 @@ def _desktop_idle_for_focus() -> bool:
     return elapsed >= 200 and not any(user.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 91, 92))
 
 
+def _is_app_pwa_window(win, f_name: str, exe_name: str) -> bool:
+    """Return True for a standalone Edge/Chrome/Brave/Firefox PWA window (e.g. title 'Netflix' on msedge.exe)."""
+    if not f_name or _browser_key_for_name(f_name):
+        return False
+    if exe_name not in ("msedge.exe", "chrome.exe", "brave.exe", "firefox.exe"):
+        return False
+    f_title = _fold_ascii((getattr(win, "title", "") or "").strip())
+    if not f_title:
+        return False
+    if any(b in f_title for b in ("google chrome", "microsoft edge", "mozilla firefox", "coc coc", " - brave", " - chrome", " - edge")):
+        return False
+    return f_title == f_name or bool(_re.match(rf"^{_re.escape(f_name)}\s*[\-–—|]\s*.+$", f_title))
+
+
 def _early_candidates(app):
-    """Verify executable identity, including apps hosted by ApplicationFrameHost."""
+    """Verify executable identity, including apps hosted by ApplicationFrameHost and standalone PWAs."""
     accepted = _APP_PROC_ALIASES[app]
+    f_app = _fold_ascii(" ".join(str(app or "").strip().split()))
     candidates = []
     for win in _matching_windows(app):
         hwnd = getattr(win, "_hWnd", 0)
         cls, exe = _window_class_and_exe(hwnd)
-        if not hwnd or exe not in accepted:
+        if not hwnd:
+            continue
+        is_pwa = _is_app_pwa_window(win, f_app, exe)
+        if exe not in accepted and not is_pwa:
             continue
         if exe == "applicationframehost.exe":
             from ctypes import wintypes as wt
@@ -7387,10 +7592,24 @@ def _early_launch(app, original, stop):
 
 
 def _early_open_site(site: str, original: int, stop: threading.Event) -> int:
-    """Open an allowlisted website key in the active/preferred browser while speaking."""
+    """Focus an existing app/tab for site, or open an allowlisted website key while speaking."""
+    global _EARLY_LAST_SITE
     url = ALLOWED_URLS.get(site)
     if not url or stop.is_set() or APP_EXIT.is_set():
         return 0
+    existing_app = _find_desktop_app_window(site)
+    if existing_app is not None and not stop.is_set() and _desktop_idle_for_focus():
+        _activate_window(existing_app)
+        return int(getattr(existing_app, "_hWnd", 0) or 0)
+    if cdp.is_connected(timeout=0.12):
+        hit = cdp.focus_tab(url=url, query=site)
+        if hit.get("ok") and hit.get("focused_existing"):
+            bwin = _find_app_window("google chrome", exclude_browsers=False)
+            if bwin is not None and not stop.is_set() and _desktop_idle_for_focus():
+                _activate_window(bwin)
+            _EARLY_LAST_SITE = (site, time.monotonic())
+            nav.PREP.invalidate()
+            return int(getattr(bwin, "_hWnd", 0) or 0) if bwin is not None else 0
     browser_exe = ""
     target_hwnd = 0
     pref_win = _find_target_browser_window()
@@ -7417,7 +7636,6 @@ def _early_open_site(site: str, original: int, stop: threading.Event) -> int:
         subprocess.Popen([browser_exe, url])
     else:
         os.startfile(url)
-    global _EARLY_LAST_SITE
     _EARLY_LAST_SITE = (site, time.monotonic())
     nav.PREP.invalidate()
     if pref_win is not None and target_hwnd and original != target_hwnd:
@@ -7870,6 +8088,12 @@ def _find_desktop_app_window(raw_name: str):
                 return w
         if f_title == f_name or re.search(rf"(?:^|[\s\-–—|]){re.escape(f_name)}(?:$|[\s\-–—|])", f_title):
             return w
+    if not _browser_key_for_name(f_name):
+        for w in _matching_windows(raw_name, exclude_browsers=False):
+            hwnd = int(getattr(w, "_hWnd", 0) or 0)
+            _, exe_name = _window_class_and_exe(hwnd) if hwnd else ("", "")
+            if _is_app_pwa_window(w, f_name, exe_name):
+                return w
     return None
 
 
@@ -11885,13 +12109,6 @@ def _dispatch_tool(name, args):
             if launched_res is not None:
                 return launched_res
         browser_key = _browser_key_for_name(raw_input)
-        if (not browser_key) and (not req_browser or req_browser == "google chrome") and cdp.is_connected(timeout=0.15):
-            cdp_url = _resolve_url(raw_input)
-            if cdp_url:
-                res_cdp = cdp.navigate(cdp_url)
-                res_cdp["via"] = "cdp"
-                res_cdp["opened"] = cdp_url
-                return res_cdp, None
         if browser_key:
             _PREFERRED_BROWSER = browser_key
             existing = _find_app_window(browser_key, exclude_browsers=False)
@@ -11928,6 +12145,34 @@ def _dispatch_tool(name, args):
             if desktop_win:
                 _activate_window(desktop_win)
                 return _verify_after_action({"ok": True, "focused": desktop_win.title, "opened": raw_input, "source": "desktop_app", "ui_ready": True}, delay=0.16, before_thumb=before_thumb)
+        if (not req_browser or req_browser == "google chrome") and cdp.is_connected(timeout=0.15):
+            cdp_url = _resolve_url(raw_input)
+            hit = cdp.focus_tab(url=cdp_url or "", query=raw_input)
+            if hit.get("ok") and hit.get("focused_existing"):
+                bwin = _find_app_window("google chrome", exclude_browsers=False)
+                if bwin:
+                    _activate_window(bwin)
+                _wait_for_active_ui_ready(timeout=1.2)
+                return _verify_after_action(
+                    {
+                        "ok": True,
+                        "switched_to": hit.get("switched_to") or raw_input,
+                        "focused": bwin.title if bwin else "Google Chrome",
+                        "focused_existing": True,
+                        "opened": hit.get("url") or cdp_url or raw_input,
+                        "source": "browser_tab",
+                        "via": hit.get("via") or "cdp",
+                        "ui_ready": True,
+                    },
+                    delay=0.12,
+                    before_thumb=before_thumb,
+                )
+            if cdp_url:
+                res_cdp = cdp.navigate(cdp_url)
+                res_cdp["via"] = res_cdp.get("via") or "cdp"
+                res_cdp["opened"] = cdp_url
+                return res_cdp, None
+        if not explicit_web:
             exact_native = _find_start_app(raw_input, strict_exact=True, native_only=True)
             if exact_native:
                 try:
@@ -11960,8 +12205,6 @@ def _dispatch_tool(name, args):
                     return False
 
                 for bwin in _all_browser_windows():
-                    if getattr(bwin, "isMinimized", False):
-                        continue
                     if req_browser and req_browser not in _fold_ascii(bwin.title):
                         continue
                     try:
@@ -11976,7 +12219,7 @@ def _dispatch_tool(name, args):
                             pyautogui.click(hit_tab["cx"], hit_tab["cy"])
                         _wait_for_active_ui_ready(timeout=1.2)
                         return _verify_after_action(
-                            {"ok": True, "switched_to": hit_tab["title"], "focused": bwin.title, "opened": url, "source": "browser_tab", "ui_ready": True},
+                            {"ok": True, "switched_to": hit_tab["title"], "focused": bwin.title, "focused_existing": True, "opened": url, "source": "browser_tab", "ui_ready": True},
                             delay=0.14,
                             before_thumb=before_thumb,
                         )
@@ -13960,6 +14203,8 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                         live_quality = max(55, min(90, int(os.getenv("DESKTOP_LIVE_QUALITY", "78").strip() or "78")))
                     except ValueError:
                         live_quality = 78
+                    privacy_pause_enabled = os.getenv("DESKTOP_PRIVACY_PAUSE_LIVE", "1").strip().lower() not in ("0", "false", "no", "off")
+                    privacy_paused = False
                     deadline = 0.0
                     last_sent = float("-inf")
                     last_stream_thumb = None
@@ -14008,6 +14253,19 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                         if APP_EXIT.is_set():
                             return
                         pending_force = False
+                        if privacy_pause_enabled:
+                            fg_title = _active_window_title()
+                            if _is_sensitive_live_screen_title(fg_title):
+                                if not privacy_paused:
+                                    privacy_paused = True
+                                    print(f"[PRIVACY] Live screen streaming paused on sensitive window: {fg_title[:60]}", flush=True)
+                                last_stream_thumb = None
+                                deadline = time.monotonic() + 0.45
+                                await asyncio.sleep(0.35)
+                                continue
+                            if privacy_paused:
+                                privacy_paused = False
+                                print("[PRIVACY] Live screen streaming resumed.", flush=True)
                         now_s = time.monotonic()
                         base_fps = max(0.2, min(2.5, get_live_fps()))
                         is_active = GOAL_ACTIVE.is_set() or (now_s - _LAST_ACTIVITY_TS) < 6.0 or (now_s - last_motion_ts) < 4.0
@@ -14329,6 +14587,7 @@ if __name__ == "__main__":
     threading.Thread(target=_ensure_ocr_worker, daemon=True).start()
     if EXT_BRIDGE.start():
         print(f"[EXT] Listening on ws://127.0.0.1:{EXT_BRIDGE.port} for Jarvis DOM Bridge extension.", flush=True)
+        print(f"[EXT] Pairing token file: {EXT_BRIDGE.token_path} (paste once into Jarvis DOM Bridge popup).", flush=True)
     if os.getenv("JARVIS_AUTO_MONITOR", "1").strip() != "0":
         mp = state_store.STATE.get_monitor_prefs()
         if mp.get("enabled", True):

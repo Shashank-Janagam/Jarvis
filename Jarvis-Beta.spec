@@ -9,6 +9,7 @@ datas = [
     ("cloud.png", "."),
     ("cloud-listening.png", "."),
     ("cloud.ico", "."),
+    ("chrome_extension", "chrome_extension"),
 ]
 datas += collect_data_files("certifi")
 deps = pathlib.Path(".jarvis_deps").resolve()
@@ -31,6 +32,7 @@ hiddenimports = [
     "jarvis_cdp",
     "jarvis_monitor",
     "jarvis_ext_bridge",
+    "jarvis_decisions",
     "layered_window",
     "overlay",
     "desktop_jarvis",
