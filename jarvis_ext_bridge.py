@@ -112,11 +112,14 @@ class ExtensionBridge:
                             pass
                         continue
                     if msg.get("type") == "hello":
+                        en = bool(msg.get("enabled", True))
                         with self._lock:
                             self._ext_info = {
                                 "version": str(msg.get("version") or ""),
-                                "enabled": bool(msg.get("enabled", True)),
+                                "enabled": en,
                             }
+                        if not en:
+                            print("[EXT] Extension is PAUSED from its popup — enable it to activate DOM/Decision mode.", flush=True)
                         continue
                     if msg.get("type") == "state":
                         with self._lock:

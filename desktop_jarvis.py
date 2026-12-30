@@ -72,6 +72,7 @@ import jarvis_routines as routines
 import jarvis_system as sys_ctrl
 import jarvis_annotate as annotate_mod
 import jarvis_forms as forms_mod
+import jarvis_decisions as decisions
 
 NOTIF_MONITOR = notif_mod.NotificationMonitor()
 
@@ -265,13 +266,13 @@ TOOLS = [
             {
                 "name": "execute_goal",
                 "description": (
-                    "Use for finding an item beyond the current view, unfamiliar navigation, hidden settings, and model switches. Pass the complete original goal, including the desired result. The planner can search, reveal off-screen items and backtrack."
+                    "ALWAYS call FIRST for any multi-step, chained, or end-to-end task (2+ actions, 'and then', 'proceed to', booking tickets, selecting seats + payment + applying offers/coupons, checkout, forms, 'continue the process'), as well as finding off-screen items, unfamiliar navigation, hidden settings, and model switches. Pass the complete original goal with every requested requirement. The autonomous planner executes every step end-to-end (using fast DOM/CDP mode automatically on Chrome) and verifies completion without stopping to ask the user after each click."
                 ),
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
                         "goal": {"type": "STRING", "description": "The full user goal to accomplish and verify."},
-                        "max_steps": {"type": "NUMBER", "description": "Maximum plan/act/verify iterations (default 12, max 15)."},
+                        "max_steps": {"type": "NUMBER", "description": "Maximum plan/act/verify iterations (0 or omit = unlimited with loop/stall guards)."},
                     },
                     "required": ["goal"],
                 },
@@ -792,7 +793,7 @@ SYSTEM_INSTRUCTION = (
     "6. STOP IMMEDIATELY: If the user interrupts or says stop/cancel/wait, stop immediately and NEVER resume unless asked again. If the user asks you to quit, exit, shut down, or terminate yourself ('terminate yourself', 'quit jarvis', 'close yourself'), call `quit_jarvis` immediately (do NOT use `close_window` on Jarvis).\n"
     "7. MESSAGE DICTATION & TENGLISH: When typing messages into WhatsApp or any chat, type the user's words verbatim (do NOT paraphrase). If the user speaks Telugu, transliterate it into English/Roman letters (Tenglish, e.g. 'Baane extralu chesthunnav') by default, unless they explicitly ask for Telugu script.\n"
     "8. SEARCH, CHAT & ITEM NAVIGATION (ALL APPS): Works across WhatsApp Web, LinkedIn Messaging, Instagram DMs, Telegram, Discord, Slack, Teams, Gmail, Spotify, File Explorer, and any app/site with a list or search bar. On WhatsApp Web, left-rail buttons are `'Chats'`, `'Status'`/`'Updates'`, `'Calls'`, `'Channels'`, `'Meta AI'`. Distinguish OPEN/GO TO vs SEARCH-ONLY carefully: (a) When asked to OPEN, GO TO, SWITCH TO, PLAY, or MESSAGE a specific chat, contact, channel, song, folder, or item (`'Go to Shashank chat'`, `'Open Vinay chat'`, `'Go to Pardha Kalyan chat'`, `'Message ...'`; for `'my number'`/`'myself'` in chat apps, target `'You'`): CHECK THE LIVE SCREEN FIRST — NEVER USE THE SEARCH BAR FOR SOMETHING ALREADY VISIBLE! (1) If the target chat/page/item is ALREADY open (verify the header/title on the live screenshot), proceed directly inside it without searching or clicking the sidebar. (2) If the target chat, contact, video, episode, song, product, or item is ALREADY visibly shown anywhere in the list/results on the current screen (even if another chat is currently open on the right!), click it directly (`click_ui_element(name=name)` or `click_tag(tag_id)`). (3) ONLY when it is genuinely NOT visible on the current screen (or an old search filter is hiding it) should you click the app/page's search input box (`'Search or start a new chat'` on WhatsApp, `'Search messages'`/`'Search'` on other apps — NEVER click nav tabs like `'Chats'`, `'New chat'`, or the browser `'Address and search bar'`): clicking the search input automatically clears old text and focuses it. Then call `type_text` ONCE (`press_enter=False` for live-filtering chat/sidebar search boxes like WhatsApp, LinkedIn Messaging, Instagram DMs, Slack, Teams; `press_enter=True` where results require submitting), inspect the returned screenshot in the NEXT step of this same turn, and IMMEDIATELY play/open the result in this same turn (on Spotify/media apps, click `'Play <title>'` `Button` or track row rather than plain song-title `Hyperlink` text with `index=1`; on chats/folders/lists, click the matching result row `click_ui_element(name=name)` or `index=1`) — NEVER stop after typing and wait for `'Open it'`. Only click `'Type a message'`/`'Write a message'` AFTER the target chat is open and you are sending a message. (b) When ONLY asked to SEARCH or FIND (`'Search for Vinay'`, `'Find ...'` without asking to open/play/message): click the search bar (auto-clearing old text), call `type_text` once, and STOP there with the results visible WITHOUT clicking or opening any item/chat (do NOT click `'End icon button'` or `'Search'` again).\n"
-    "9. AUTOMATIC TASK ROUTING, FAST CHAT SEND, WAITING & MONITORING: There is no manual mode switching — handle simple single-step commands directly for speed, and automatically route multi-step, unfamiliar, off-screen, comparison/checkout, or complex tasks through `execute_goal(goal=...)`. To send a message to a contact in WhatsApp/Telegram/Discord/Slack/Teams, call `send_chat_message(contact, message, app='whatsapp')` FIRST (handles focus, search, header verification, and send in one fast step). To DELETE or UNSEND a chat message in WhatsApp (which has NO direct Delete button on screen — it is hidden behind a right-click / hover menu!), ALWAYS call `delete_chat_message(message=..., scope='everyone'|'me', contact=...)` directly instead of claiming there is no delete option. For other hidden context menus (files, emails, chat rows), use `click_ui_element(name=..., button='right')` or `click_screen(x, y, button='right')`. Use `wait_for_screen(max_seconds=8)` when a page is visibly still blank or loading. For continuous auto-reply chat monitoring (e.g. 'watch Rahul's chat and keep replying'), call `watch_chat(contact, goal, ...)` instead of `execute_goal`, and call `stop_watching()` when asked to stop. Never claim you sent a message or are monitoring unless the tool returned `ok: true`.\n"
+    "9. AUTOMATIC TASK ROUTING, FAST CHAT SEND, WAITING & MONITORING: There is no manual mode switching — handle simple single-step commands directly for speed, and ALWAYS route ANY multi-step, chained, or end-to-end task (2+ actions, 'and', 'proceed to', 'apply offer', 'continue the process', booking, checkout, forms, off-screen items, unfamiliar or complex flows) through `execute_goal(goal=...)` immediately with the FULL original request instead of doing one click and stopping to wait for the user. Even when using direct tools, NEVER stop mid-task after one click or claim later steps are done — inspect the updated screenshot/DOM and keep calling the next tool in the same turn until every requested step is verified complete (only pause for final payment/OTP/card numbers, unexpected destructive actions, genuine ambiguity, or explicit user stop). To send a message to a contact in WhatsApp/Telegram/Discord/Slack/Teams, call `send_chat_message(contact, message, app='whatsapp')` FIRST (handles focus, search, header verification, and send in one fast step). To DELETE or UNSEND a chat message in WhatsApp (which has NO direct Delete button on screen — it is hidden behind a right-click / hover menu!), ALWAYS call `delete_chat_message(message=..., scope='everyone'|'me', contact=...)` directly instead of claiming there is no delete option. For other hidden context menus (files, emails, chat rows), use `click_ui_element(name=..., button='right')` or `click_screen(x, y, button='right')`. Use `wait_for_screen(max_seconds=8)` when a page is visibly still blank or loading. For continuous auto-reply chat monitoring (e.g. 'watch Rahul's chat and keep replying'), call `watch_chat(contact, goal, ...)` instead of `execute_goal`, and call `stop_watching()` when asked to stop. Never claim you sent a message or are monitoring unless the tool returned `ok: true`.\n"
     "Continue until the requested end result is verified. For targets outside the current view, unfamiliar navigation, "
     "hidden settings, or missing UI controls call execute_goal with the full original request. A lookup miss only describes "
     "the current view. Do not ask the user to find the path. Stop for genuine ambiguity, denied access or cancellation. "
@@ -803,7 +804,7 @@ SYSTEM_INSTRUCTION = (
     "If the user explicitly specifies both the recipient and exact note text, pass contact and message to watch_task "
     "so it can send and verify that note when the condition is met. Never invent a recipient or message. "
     "SMART RANKING & COMPARISON (ALL SITES — shopping, food, video, travel, cloud): Whenever the user asks for 'best', 'best-selling', 'flagship', 'top rated', 'most reviewed', 'highest', 'cheapest', 'latest', or 'no budget limit', NEVER blindly click index=1 or the first card! First: (1) skip any `Sponsored` / `Ad` / `Promoted` listing unless explicitly asked; (2) use the site's Sort dropdown or filters when available (e.g. Best Sellers, Popularity, Customer Rating, Price: High to Low for flagship/no-budget-limit, Price: Low to High for cheapest, and brand filter); (3) compare visible non-sponsored options by model tier, rating, review count, and price (scroll if needed) and choose the genuinely best match; (4) for dropdowns (banks, sort order, quantity), match exact literal names (use `cdp_select` when CDP Chrome is active). "
-    "FAST WEB MODE (CDP): Whenever CDP Chrome is connected (indicated by `[CDP CONNECTED]`, or when the user asks for fast Chrome/DOM mode), use `cdp_open`, `cdp_navigate(site=..., query=...)` / `cdp_navigate(url=...)`, `cdp_snapshot`, `cdp_click`, `cdp_type`, `cdp_select`, and `cdp_scroll` instead of mouse clicks (~15-30ms per step). "
+    "FAST WEB MODE (CDP): Whenever CDP Chrome is connected (indicated by `[CDP CONNECTED]`, or when the user asks for fast Chrome/DOM mode), use `execute_goal(goal=...)` for multi-step web flows (it already runs fast DOM/CDP mode end-to-end without stopping between clicks!). For single direct steps, use `cdp_open`, `cdp_navigate(site=..., query=...)` / `cdp_navigate(url=...)`, `cdp_snapshot`, `cdp_click`, `cdp_type`, `cdp_select`, and `cdp_scroll` instead of mouse clicks (~15-30ms per step). "
     "On normal Chrome, prefer direct search URLs when opening a new search (`amazon.in/s?k=...`, `youtube.com/results?search_query=...`, `flipkart.com/search?q=...`) and Azure Portal's `/` search shortcut instead of deep sidebar scrolling. "
     "For a named GitHub repository use watch_github_action(repository='owner/name') to check workflow runs directly. "
     "Pass an exact workflow and branch if the user gave them. Pass contact and exact message to send a note after success. "
@@ -1841,7 +1842,8 @@ def _browser_document_root(root):
         cname = (getattr(root, "ClassName", "") or "").lower()
     except Exception:
         return None
-    is_browser = cname in ("chrome_widgetwin_1", "mozillawindowclass") or any(
+    is_webview_host = cname == "winuidesktopwin32windowclass" or "whatsapp" in title
+    is_browser = is_webview_host or cname in ("chrome_widgetwin_1", "mozillawindowclass") or any(
         b in title for b in ("google chrome", "microsoft edge", "cốc cốc", "firefox", "brave")
     )
     if not is_browser:
@@ -1851,6 +1853,20 @@ def _browser_document_root(root):
     if _uia_is_hwnd_slow(fg_hwnd):
         return None
     raw_el = getattr(root, "Element", None)
+    if raw_el is not None and is_webview_host:
+        try:
+            import uiautomation.uiautomation as _u
+
+            uia = _get_fast_uia() or _u._AutomationClient.instance().IUIAutomation
+            cond_doc = uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.DocumentControl)
+            doc_el = raw_el.FindFirst(4, cond_doc)
+            if doc_el is not None:
+                rc = doc_el.CurrentBoundingRectangle
+                if rc and (rc.right - rc.left) > 300 and (rc.bottom - rc.top) > 200 and not doc_el.CurrentIsOffscreen:
+                    return auto.Control.CreateControlFromElement(doc_el)
+        except Exception:
+            pass
+        return None
     if raw_el is not None:
         try:
             import uiautomation.uiautomation as _u
@@ -2624,8 +2640,9 @@ def _verify_after_action(
         time.sleep(delay)
     result["active_window"] = _active_window_title()
     result["verify"] = (
-        "Inspect the fresh screenshot to verify whether the goal or step is ALREADY reached before issuing another action. "
-        "Do NOT fire follow-up clicks or retries until verified."
+        "Inspect the fresh screenshot: if any requested step is still remaining (e.g. Accept terms, Skip snacks, Apply Offers, Submit), "
+        "IMMEDIATELY execute the next tool right now in this turn without waiting for the user to say continue. "
+        "Stop only once the entire goal is verified complete, or if payment/OTP/card input, ambiguity, or confirmation needs the user."
     )
     # Detect two-step confirmation popups (e.g. Delete/Trash -> 'Delete for everyone' / 'Delete for me' / 'Confirm' / 'Cancel')
     # so Jarvis NEVER claims an action finished while a modal is still waiting for confirmation.
@@ -2714,6 +2731,27 @@ def _get_fast_models() -> list[str]:
         return list(dict.fromkeys([FAST_MODEL] + fb_list + extra_fb))
     return list(dict.fromkeys(m for m in (FAST_MODEL, PLANNER_MODEL) if m))
 
+
+def _get_canvas_models() -> list[str]:
+    """Optional spatial-grounding models used ONLY on canvas steps (set 'none' to disable)."""
+    raw = os.getenv("DESKTOP_CANVAS_MODELS", "").strip()
+    if not raw or raw.lower() in ("none", "off", "false", "0"):
+        return []
+    return _parse_model_list(raw)
+
+
+def _get_text_fallback_models() -> list[str]:
+    """High-RPD compact DOM-only fallback models (e.g. Gemma 4) skipped whenever an image is attached."""
+    raw = os.getenv("DESKTOP_TEXT_FALLBACK_MODELS", "").strip()
+    if not raw or raw.lower() in ("none", "off", "false", "0"):
+        return []
+    return _parse_model_list(raw)
+
+
+def _get_escalation_models() -> list[str]:
+    """Low-RPD stronger models configured via .env for explicit escalation."""
+    return _parse_model_list(os.getenv("DESKTOP_ESCALATION_MODELS", "gemini-4-hydrogen,gemini-4-helium,gemini-3.8-flash,gemini-3.6-flash"))
+
 PLANNER_PROMPT = """You are an autonomous goal-based Windows desktop agent.
 Your job is to achieve the user's GOAL step by step using an Observe -> Plan -> Act -> Verify loop.
 
@@ -2728,7 +2766,7 @@ Return STRICT JSON with this exact schema:
 {
   "thought": "Brief reasoning based on the screenshot and history. Did the previous step succeed?",
   "reason": "missing | ambiguous | blocked | cancelled (for failed)",
-  "action": "done | failed | explore | click_ui_element | click_tag | focus_window | open_app | manage_tabs | type_text | press_hotkey | hover_screen | scroll_screen | click_screen | read_image_text | cdp_open | cdp_snapshot | cdp_click | cdp_type | cdp_select | cdp_scroll | cdp_navigate | upload_file | wait | wait_for_screen",
+  "action": "done | failed | explore | see_screen | click_ui_element | click_tag | focus_window | open_app | manage_tabs | type_text | press_hotkey | hover_screen | scroll_screen | click_screen | read_image_text | cdp_open | cdp_snapshot | cdp_click | cdp_type | cdp_select | cdp_scroll | cdp_navigate | upload_file | wait | wait_for_screen",
   "args": { ... },
   "evidence": "Exact visible final outcome for done, otherwise empty",
   "summary": "Short spoken summary (required when action is done or failed)"
@@ -2757,8 +2795,9 @@ Action args:
 - cdp_scroll: {"direction": "down|up|left|right", "amount": 600, "target": ""} (fast scroll inside CDP Chrome or inner pane; check `cdp_dom.scroll.can_down` and `below_fold`!)
 - cdp_navigate: {"site": "amazon|youtube|flipkart|google|github|swiggy|zomato|blinkit", "query": "..."} OR {"url": "https://..."} (direct search URL skips search-bar click/type)
 - upload_file: {"path": "<verified absolute file path or unambiguous filename query>", "target": "<optional file_inputs id or label like 'Upload Resume', 'Choose File', 'Attach'>", "index": 1} (uploads directly via CDP DOM.setFileInputFiles on Fast Chrome, or auto-triggers & fills Windows #32770 File Open dialog on standard Chrome/Edge/Brave/Firefox; check `cdp_dom.file_inputs` when present!)
+- see_screen: {} (request a screenshot on the next step when vision_attached is false and you need pixels for layout, canvas, seat map, or image text)
 - wait_for_screen: {"max_seconds": 6.0}  (when a page/app is visibly blank or still loading)
-FAST SITE SHORTCUTS: When CDP Chrome is active (`cdp_dom` is present in CURRENT STATE), prefer `cdp_click` / `cdp_type` / `cdp_scroll` / `cdp_navigate` over UIA/coordinates — they are 20-50x faster on Amazon/Azure. If the requested item is NOT visible in the current viewport/DOM list, ALWAYS scroll (`cdp_scroll` when `cdp_dom.scroll.can_down` or `below_fold > 0`, or `scroll_screen(amount=-360, x=500, y=500)` in normal apps) or `explore` BEFORE concluding it is missing or returning `failed`! On Amazon/YouTube/Flipkart, jump straight to search results via `cdp_navigate(site=..., query=...)` (or direct search URL in normal Chrome). On Azure Portal, press `/` to focus the global search bar instead of deep sidebar walks.
+FAST SITE SHORTCUTS: When CDP Chrome is active (`cdp_dom` is present in CURRENT STATE), prefer `cdp_click` / `cdp_type` / `cdp_scroll` / `cdp_navigate` over UIA/coordinates — they are 20-50x faster on Amazon/Azure/BookMyShow. When `vision_attached` is false, you are in fast DOM-only mode: act directly from `cdp_dom.items` IDs/labels without waiting for screenshots, and only return `see_screen` if visual layout, canvas, or image text is required. If the requested item is NOT visible in the current viewport/DOM list, ALWAYS scroll (`cdp_scroll` when `cdp_dom.scroll.can_down` or `below_fold > 0`, or `scroll_screen(amount=-360, x=500, y=500)` in normal apps) or `explore` BEFORE concluding it is missing or returning `failed`! On Amazon/YouTube/Flipkart, jump straight to search results via `cdp_navigate(site=..., query=...)` (or direct search URL in normal Chrome). On Azure Portal, press `/` to focus the global search bar instead of deep sidebar walks.
 - done: {}
 - failed: {}
 
@@ -2780,12 +2819,79 @@ Rules:
 15. In scrollable apps inspect nested panes, horizontal shelves and content above as well as below. Use scroll_screen at a point inside a relevant pane if native routes are absent. Try a different route when stalled. When a branch fails, collapse the menu you opened or use its visible back control, then try a different path. Avoid any submit, send, edit, purchase, deletion, app exit or unrelated action as a probe. A target missing from one screen alone is not a terminal failure.
 16. Accessibility labels often omit image text. Use read_image_text for thumbnails, posters and screenshots before guessing.
 18. SMART RANKING & NO BLIND FIRST-RESULT CLICKS (ALL SITES): For 'best', 'best-selling', 'flagship', 'top rated', 'no budget limit', or 'cheapest' requests, SKIP `sponsored: true` / `Sponsored` / `Ad` / `Promoted` results! Use Sort dropdowns (`cdp_select` or UI click: Best Sellers, Avg. Customer Review, Price: High to Low for flagship/no-budget-limit, Price: Low to High for cheapest) and brand filters, scroll to compare multiple real candidates (model tier, rating, review count, price), and pick the best match — never just click index=1 blindly.
-17. MID-GOAL USER STEERING: When `user_corrections` or `[USER STEERING]` appears, it is the user's latest override and supersedes conflicting parts of the original goal. Immediately pivot away from the old target (e.g., if they say 'not phone, television', stop clicking the phone and search/open the television instead).
+17. MID-GOAL USER STEERING: When `user_corrections` or `[USER STEERING]` appears, it is the user's latest override and supersedes conflicting parts of the original goal. Immediately pivot away from the old target (e.g., if they say 'not phone, television', stop clicking the phone and search/open the television instead). If the user cancels or aborts the task entirely, return action="failed" with reason="cancelled" (never action="done").
 19. CONFIRMATION POPUPS & TWO-STEP ACTIONS (ALL APPS): Clicking Delete/Trash/Dustbin, Remove, Clear, Discard, Reset, Uninstall, Leave, or Add often ONLY OPENS a confirmation popup — check `confirmation_popup_open` / `popup_buttons` and the fresh screenshot! NEVER return `done` while a confirmation modal ('Delete for everyone' / 'Delete for me' / 'Move to Trash' / 'Are you sure?' / 'Confirm' / 'Add Item' / 'Cancel') is still open — click the exact requested confirmation option and verify the final result first.
 """
 
 
+import queue as _http_queue_mod
+
 _PLANNER_HTTP_TLS = threading.local()
+_PLANNER_HTTP_POOL: _http_queue_mod.LifoQueue = _http_queue_mod.LifoQueue(maxsize=8)
+
+
+def _new_planner_http_session():
+    import requests
+    from requests.adapters import HTTPAdapter
+
+    sess = requests.Session()
+    adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
+    sess.mount("https://", adapter)
+    sess.mount("http://", adapter)
+    return sess
+
+
+def _borrow_planner_http_session():
+    tls_sess = getattr(_PLANNER_HTTP_TLS, "session", None)
+    if tls_sess is not None:
+        return tls_sess, False
+    try:
+        return _PLANNER_HTTP_POOL.get_nowait(), True
+    except _http_queue_mod.Empty:
+        return _new_planner_http_session(), True
+
+
+def _return_planner_http_session(sess, pooled: bool, broken: bool = False) -> None:
+    if not pooled:
+        return
+    if broken:
+        try:
+            sess.close()
+        except Exception:
+            pass
+        return
+    try:
+        _PLANNER_HTTP_POOL.put_nowait(sess)
+    except _http_queue_mod.Full:
+        try:
+            sess.close()
+        except Exception:
+            pass
+
+
+def prewarm_api_connections(count: int = 2) -> dict:
+    """Pre-warm keep-alive TCP/TLS sockets for Gemini Planner & Decisions with zero quota cost."""
+    warmed_planner = 0
+    sessions = []
+    for _ in range(max(1, min(3, int(count)))):
+        sess = _new_planner_http_session()
+        try:
+            sess.head("https://generativelanguage.googleapis.com/", timeout=3.0)
+            sessions.append(sess)
+            warmed_planner += 1
+        except Exception:
+            try:
+                sess.close()
+            except Exception:
+                pass
+    for sess in sessions:
+        _return_planner_http_session(sess, pooled=True)
+    warmed_dec = 0
+    try:
+        warmed_dec = decisions.prewarm(count=1)
+    except Exception:
+        warmed_dec = 0
+    return {"planner": warmed_planner, "decisions": warmed_dec}
 _PLANNER_ROUTE_COOLDOWN: dict[tuple[str, str], float] = {}
 _PLANNER_KEY_LATENCY: dict[tuple[str, str], float] = {}
 _PLANNER_RR_CURSOR = 0
@@ -2880,24 +2986,22 @@ def _planner_http_detail(resp) -> str:
 
 
 def _planner_post_json(url: str, body: bytes, timeout: float) -> dict:
-    """POST JSON using a thread-local keep-alive HTTP session to avoid repeated TLS handshakes."""
+    """POST JSON using a pooled/pre-warmed keep-alive HTTP session to avoid repeated TLS handshakes."""
     import urllib.error
     import requests
-    from requests.adapters import HTTPAdapter
 
-    sess = getattr(_PLANNER_HTTP_TLS, "session", None)
-    if sess is None:
-        sess = requests.Session()
-        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
-        sess.mount("https://", adapter)
-        sess.mount("http://", adapter)
-        _PLANNER_HTTP_TLS.session = sess
+    sess, pooled = _borrow_planner_http_session()
+    broken = False
     try:
         resp = sess.post(url, data=body, headers={"Content-Type": "application/json"}, timeout=timeout)
     except requests.exceptions.Timeout as exc:
+        broken = True
         raise TimeoutError(str(exc) or "The read operation timed out") from exc
     except requests.exceptions.RequestException as exc:
+        broken = True
         raise OSError(str(exc)) from exc
+    finally:
+        _return_planner_http_session(sess, pooled, broken=broken)
     if resp.status_code >= 400:
         detail = _planner_http_detail(resp)
         reason = resp.reason or "HTTP Error"
@@ -2905,14 +3009,81 @@ def _planner_post_json(url: str, body: bytes, timeout: float) -> dict:
             reason = f"{reason} ({detail})"
         raise urllib.error.HTTPError(url, resp.status_code, reason, resp.headers, None)
     data = resp.json()
-    text = data["candidates"][0]["content"]["parts"][0]["text"]
+    text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
     return json.loads(text)
 
 
-def _plan_next_step(goal: str, img_b64: str, context: dict, history: list[dict]) -> dict:
+_NO_THINKING_CONFIG_MODELS: set[str] = set()
+
+
+def _planner_generation_config(model_name: str, temperature: float, max_tokens: int = 320) -> dict:
+    cfg: dict = {
+        "temperature": temperature,
+        "responseMimeType": "application/json",
+        "maxOutputTokens": max_tokens,
+    }
+    level = os.getenv("DESKTOP_PLANNER_THINKING_LEVEL", "minimal").strip().lower()
+    if level and level not in ("off", "none", "default") and model_name.startswith("gemini-3") and model_name not in _NO_THINKING_CONFIG_MODELS:
+        cfg["thinkingConfig"] = {"thinkingLevel": level}
+    return cfg
+
+
+def _build_planner_body(system_prompt: str, img_b64: str | None, prompt_text: str, model_name: str, temperature: float, max_tokens: int = 320) -> bytes:
+    parts: list[dict] = []
+    if img_b64:
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": img_b64}})
+    parts.append({"text": prompt_text})
+    return json.dumps({
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": _planner_generation_config(model_name, temperature, max_tokens=max_tokens),
+    }).encode("utf-8")
+
+
+def _post_planner_with_thinking_fallback(
+    url: str,
+    system_prompt: str,
+    img_b64: str | None,
+    prompt_text: str,
+    model_name: str,
+    temperature: float,
+    timeout: float,
+    max_tokens: int = 320,
+) -> dict:
+    import urllib.error
+
+    body = _build_planner_body(system_prompt, img_b64, prompt_text, model_name, temperature, max_tokens=max_tokens)
+    try:
+        return _planner_post_json(url, body, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        msg = str(e.reason or "").lower()
+        if e.code == 400 and model_name not in _NO_THINKING_CONFIG_MODELS and ("thinking" in msg or "unknown name" in msg):
+            with _PLANNER_ROUTE_LOCK:
+                _NO_THINKING_CONFIG_MODELS.add(model_name)
+            body = _build_planner_body(system_prompt, img_b64, prompt_text, model_name, temperature, max_tokens=max_tokens)
+            return _planner_post_json(url, body, timeout=timeout)
+        raise
+
+
+def _plan_next_step(goal: str, img_b64: str | None, context: dict, history: list[dict]) -> dict:
+    import queue
     import urllib.error
 
     keys = load_gemini_keys()
+    cdp_dom_ctx = context.get("cdp_dom") if isinstance(context, dict) else None
+    # Fast path: closed-set Gemini Decisions API (~186ms, 0 output tokens, 200 RPM / 10K RPD) on clean DOM-only steps.
+    if img_b64 is None and isinstance(cdp_dom_ctx, dict) and decisions.is_enabled():
+        fast_pick = decisions.pick_dom_step(goal, cdp_dom_ctx, history, keys)
+        if fast_pick is not None:
+            return fast_pick
+
     planner_keys = _planner_ordered_keys(keys, advance=True)
     prompt_text = (
         f"GOAL: {goal}\n\n"
@@ -2920,32 +3091,137 @@ def _plan_next_step(goal: str, img_b64: str, context: dict, history: list[dict])
         f"STEP HISTORY ({len(history)} steps so far):\n{nav.dump(history[-6:])}\n\n"
         "Decide the single next action as JSON."
     )
-    body = json.dumps({
-        "systemInstruction": {"parts": [{"text": PLANNER_PROMPT}]},
-        "contents": [{
-            "role": "user",
-            "parts": [
-                {"inlineData": {"mimeType": "image/jpeg", "data": img_b64}},
-                {"text": prompt_text},
-            ],
-        }],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-        },
-    }).encode("utf-8")
 
     try:
-        primary_timeout = max(5, min(30, int(os.getenv("DESKTOP_PLANNER_TIMEOUT", "8").strip() or "8")))
+        primary_timeout = max(3.5, min(30.0, float(os.getenv("DESKTOP_PLANNER_TIMEOUT", "5").strip() or "5")))
     except ValueError:
-        primary_timeout = 8
-    candidates = _get_planner_models()
+        primary_timeout = 5.0
+    try:
+        dom_timeout = max(2.5, min(12.0, float(os.getenv("DESKTOP_PLANNER_DOM_TIMEOUT", "4").strip() or "4")))
+    except ValueError:
+        dom_timeout = 4.0
+    base_timeout = min(primary_timeout, dom_timeout) if img_b64 is None else primary_timeout
+    try:
+        hedge_secs = max(0.0, min(5.0, float(os.getenv("DESKTOP_PLANNER_HEDGE_SECS", "0").strip() or "0")))
+    except ValueError:
+        hedge_secs = 0.0
+    candidates = list(_get_planner_models())
+    if img_b64 is not None and isinstance(cdp_dom_ctx, dict) and cdp_dom_ctx.get("has_canvas"):
+        candidates = list(dict.fromkeys(_get_canvas_models() + candidates))
+    elif img_b64 is None and isinstance(cdp_dom_ctx, dict):
+        candidates = list(dict.fromkeys(candidates + _get_text_fallback_models()))
     routes = _planner_route_candidates(planner_keys, candidates)
     bad_keys: set[int] = set()
     stalled_models: set[str] = set()
     model_timeouts: dict[str, int] = {}
     last_err = None
     had_failure = False
+
+    def _record_route_error(key_idx: int, api_key: str, model_name: str, exc: Exception, disp_num: int, has_more: bool) -> bool:
+        nonlocal last_err, had_failure
+        last_err = exc
+        had_failure = True
+        if isinstance(exc, urllib.error.HTTPError):
+            safe_reason = str(exc.reason or "").replace(api_key, "[KEY]")
+            if exc.code in (401, 403):
+                bad_keys.add(key_idx)
+                _planner_mark_cooldown(api_key, model_name, 300.0)
+                print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {exc.code} {safe_reason}; skipping key...", flush=True)
+                return True
+            if exc.code in (404, 429, 500, 502, 503, 504):
+                _planner_mark_cooldown(api_key, model_name, 60.0 if exc.code in (429, 503) else 25.0)
+                print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {exc.code} {safe_reason}; trying fallback...", flush=True)
+                if has_more:
+                    time.sleep(0.3)
+                return True
+            print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {exc.code} {safe_reason}", flush=True)
+            return False
+        is_timeout = isinstance(exc, TimeoutError) or "timed out" in str(exc).lower()
+        if is_timeout:
+            _planner_mark_cooldown(api_key, model_name, 45.0)
+            report_network_sample(stall=True, reason="timeout")
+            model_timeouts[model_name] = model_timeouts.get(model_name, 0) + 1
+            now_cd = time.monotonic()
+            with _PLANNER_ROUTE_LOCK:
+                cooled_count = sum(
+                    1 for _ak in planner_keys
+                    if _PLANNER_ROUTE_COOLDOWN.get(_planner_route_key(_ak, model_name), 0.0) > now_cd
+                )
+            if model_timeouts[model_name] >= 2 or cooled_count >= 2:
+                stalled_models.add(model_name)
+                for _ak in planner_keys:
+                    _planner_mark_cooldown(_ak, model_name, 90.0)
+        safe_err = str(exc).replace(api_key, "[KEY]")
+        skip_note = " (skipping stalled model)" if model_name in stalled_models else ""
+        print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> {type(exc).__name__}: {safe_err}{skip_note}; trying fallback...", flush=True)
+        return True
+
+    # Hedge the first slow route with a different fallback model after hedge_secs so stalls cap around ~3.5s instead of 10-20s.
+    hedge_route = next((r for r in routes[1:] if routes and r[2] != routes[0][2]), None) if hedge_secs > 0 else None
+    if routes and hedge_route is not None and not (GOAL_CANCEL.is_set() or APP_EXIT.is_set()):
+        q_hedge: queue.Queue = queue.Queue()
+        k0, ak0, m0 = routes[0]
+        disp0 = (keys.index(ak0) + 1) if ak0 in keys else (k0 + 1)
+        url0 = f"https://generativelanguage.googleapis.com/v1beta/models/{m0}:generateContent?key={ak0}"
+        to0 = base_timeout if m0 == PLANNER_MODEL else min(8.0, base_timeout)
+
+        def _run_route(tag: str, ak: str, mn: str, u: str, to: float, k_i: int, d_n: int):
+            t0 = time.perf_counter()
+            m_tok = 1024 if ("robotics" in mn.lower() or (isinstance(cdp_dom_ctx, dict) and cdp_dom_ctx.get("has_canvas"))) else 384
+            try:
+                res_j = _post_planner_with_thinking_fallback(
+                    u, PLANNER_PROMPT, img_b64, prompt_text, mn, 0.1, to, max_tokens=m_tok
+                )
+                _planner_record_latency(ak, mn, time.perf_counter() - t0)
+                q_hedge.put((tag, True, res_j, k_i, ak, mn, d_n))
+            except Exception as exc:
+                q_hedge.put((tag, False, exc, k_i, ak, mn, d_n))
+
+        threading.Thread(target=_run_route, args=("primary", ak0, m0, url0, to0, k0, disp0), daemon=True).start()
+        hedge_started = False
+        pending = 1
+        t_start = time.monotonic()
+        while pending > 0:
+            if GOAL_CANCEL.is_set() or APP_EXIT.is_set():
+                raise InterruptedError("Goal cancelled")
+            if not hedge_started:
+                rem = hedge_secs - (time.monotonic() - t_start)
+                if rem <= 0:
+                    kh, akh, mh = hedge_route
+                    disph = (keys.index(akh) + 1) if akh in keys else (kh + 1)
+                    urlh = f"https://generativelanguage.googleapis.com/v1beta/models/{mh}:generateContent?key={akh}"
+                    toh = base_timeout if mh == PLANNER_MODEL else min(8.0, base_timeout)
+                    print(f"[PLANNER] {m0} slow >{hedge_secs:.1f}s; hedging with {mh} (key #{disph}/{len(keys)})...", flush=True)
+                    threading.Thread(target=_run_route, args=("hedge", akh, mh, urlh, toh, kh, disph), daemon=True).start()
+                    hedge_started = True
+                    pending += 1
+                    wait_s = 0.25
+                else:
+                    wait_s = min(0.25, rem)
+            else:
+                wait_s = 0.25
+            try:
+                tag, ok_r, val, k_i, ak, mn, d_n = q_hedge.get(timeout=wait_s)
+            except queue.Empty:
+                continue
+            pending -= 1
+            if ok_r:
+                if tag == "hedge" or had_failure:
+                    print(f"[PLANNER] Hedge/fallback won -> {mn} (key #{d_n}/{len(keys)})", flush=True)
+                return val
+            if isinstance(val, (urllib.error.HTTPError, TimeoutError, OSError)):
+                if not _record_route_error(k_i, ak, mn, val, d_n, has_more=len(routes) > 1):
+                    raise val
+                if tag == "primary" and not hedge_started:
+                    break  # Fast primary failure: continue straight through normal sequential routes.
+            else:
+                raise val
+        # Avoid immediately retrying the two routes we just tried.
+        tried_pairs = {(k0, m0)}
+        if hedge_started:
+            tried_pairs.add((hedge_route[0], hedge_route[2]))
+        routes = [r for r in routes if (r[0], r[2]) not in tried_pairs]
+
     for r_idx, (key_idx, api_key, model_name) in enumerate(routes):
         if key_idx in bad_keys or model_name in stalled_models:
             continue
@@ -2953,46 +3229,28 @@ def _plan_next_step(goal: str, img_b64: str, context: dict, history: list[dict])
             raise InterruptedError("Goal cancelled")
         disp_num = (keys.index(api_key) + 1) if api_key in keys else (key_idx + 1)
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        req_timeout = primary_timeout if model_name == PLANNER_MODEL else min(8, primary_timeout)
+        req_timeout = base_timeout if model_name == PLANNER_MODEL else min(8.0, base_timeout)
+        m_tok = 1024 if ("robotics" in model_name.lower() or (isinstance(cdp_dom_ctx, dict) and cdp_dom_ctx.get("has_canvas"))) else 384
         t_req0 = time.perf_counter()
         try:
-            out = _planner_post_json(url, body, timeout=req_timeout)
+            out = _post_planner_with_thinking_fallback(
+                url, PLANNER_PROMPT, img_b64, prompt_text, model_name, 0.1, req_timeout, max_tokens=m_tok
+            )
             _planner_record_latency(api_key, model_name, time.perf_counter() - t_req0)
             if had_failure:
                 print(f"[PLANNER] Fallback succeeded -> {model_name} (key #{disp_num}/{len(keys)})", flush=True)
             return out
-        except urllib.error.HTTPError as e:
+        except (urllib.error.HTTPError, TimeoutError, OSError) as e:
+            if not _record_route_error(key_idx, api_key, model_name, e, disp_num, has_more=r_idx + 1 < len(routes)):
+                raise
+            continue
+        except (json.JSONDecodeError, ValueError, KeyError, IndexError) as e:
             last_err = e
             had_failure = True
-            safe_reason = str(e.reason or "").replace(api_key, "[KEY]")
-            if e.code in (401, 403):
-                bad_keys.add(key_idx)
-                _planner_mark_cooldown(api_key, model_name, 300.0)
-                print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}; skipping key...", flush=True)
-                continue
-            if e.code in (404, 429, 500, 502, 503, 504):
-                _planner_mark_cooldown(api_key, model_name, 60.0 if e.code in (429, 503) else 25.0)
-                print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}; trying fallback...", flush=True)
-                if r_idx + 1 < len(routes):
-                    time.sleep(0.3)
-                continue
-            print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}", flush=True)
-            raise
-        except (TimeoutError, OSError) as e:
-            last_err = e
-            had_failure = True
-            is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
-            if is_timeout:
-                _planner_mark_cooldown(api_key, model_name, 15.0)
-                report_network_sample(stall=True, reason="timeout")
-                model_timeouts[model_name] = model_timeouts.get(model_name, 0) + 1
-                if model_timeouts[model_name] >= 2:
-                    stalled_models.add(model_name)
-                    for _ak in planner_keys:
-                        _planner_mark_cooldown(_ak, model_name, 20.0)
-            safe_err = str(e).replace(api_key, "[KEY]")
-            skip_note = " (skipping stalled model)" if model_name in stalled_models else ""
-            print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> {type(e).__name__}: {safe_err}{skip_note}; trying fallback...", flush=True)
+            stalled_models.add(model_name)
+            for _ak in planner_keys:
+                _planner_mark_cooldown(_ak, model_name, 90.0)
+            print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> malformed/truncated JSON ({type(e).__name__}: {str(e)[:80]}); trying fallback...", flush=True)
             continue
     if last_err is not None:
         raise last_err
@@ -3527,6 +3785,77 @@ def _take_pending_mode_hint() -> str | None:
         return hint
 
 
+_PENDING_LOAD_RESUME: dict | None = None
+
+
+def _schedule_load_resume(reason: str, request_hint: str = "", window_hint: str = "", min_wait: float = 0.8) -> None:
+    """Schedule a single one-shot wakeup turn for gemini-4-live once a loading app/page finishes settling."""
+    global _PENDING_LOAD_RESUME
+    now = time.monotonic()
+    with _MODE_LOCK:
+        _PENDING_LOAD_RESUME = {
+            "reason": str(reason or "loading")[:120],
+            "request": str(request_hint or "")[:240],
+            "window": str(window_hint or "")[:120],
+            "armed_ts": now,
+            "min_wait": max(0.3, float(min_wait)),
+            "expires_ts": now + 25.0,
+            "base_thumb": _screen_thumb_gray(),
+            "saw_change": False,
+            "last_change_ts": now,
+        }
+
+
+def _clear_load_resume() -> None:
+    global _PENDING_LOAD_RESUME
+    with _MODE_LOCK:
+        _PENDING_LOAD_RESUME = None
+
+
+def _pop_ready_load_resume() -> str | None:
+    """Return a one-shot wakeup prompt once the pending loading screen settles (or None if still loading/inactive)."""
+    global _PENDING_LOAD_RESUME
+    if GOAL_ACTIVE.is_set() or GOAL_CANCEL.is_set() or APP_EXIT.is_set():
+        return None
+    with _MODE_LOCK:
+        rec = _PENDING_LOAD_RESUME
+    if not rec:
+        return None
+    now = time.monotonic()
+    if now >= rec["expires_ts"]:
+        _clear_load_resume()
+        return None
+    if now - rec["armed_ts"] < rec["min_wait"]:
+        return None
+    cur_t = _screen_thumb_gray()
+    prev_t = rec.get("base_thumb")
+    changed = False
+    if cur_t is not None and prev_t is not None and cur_t.shape == prev_t.shape:
+        changed = float(np.mean(np.abs(cur_t - prev_t))) >= 1.2
+    with _MODE_LOCK:
+        rec = _PENDING_LOAD_RESUME
+        if not rec:
+            return None
+        if changed:
+            rec["saw_change"] = True
+            rec["last_change_ts"] = now
+            rec["base_thumb"] = cur_t
+            return None
+        settled_for = now - rec["last_change_ts"]
+        waited = now - rec["armed_ts"]
+        if not ((rec["saw_change"] and settled_for >= 0.55) or waited >= 4.0):
+            return None
+        req_hint = rec.get("request") or ""
+        reason = rec.get("reason") or "app finished loading"
+        _PENDING_LOAD_RESUME = None
+    extra = f" Original pending request: {req_hint}" if req_hint else ""
+    print(f"[WAKE] Resuming after loading settled ({reason}).", flush=True)
+    return (
+        f"[SYSTEM: The app/page finished loading ({reason}). Inspect the fresh screen and immediately "
+        f"continue the pending task without waiting for the user to prompt again.{extra}]"
+    )
+
+
 def stop_active_task(reason: str = "Stopped by user") -> dict:
     """Cancel any running goal loop or background chat watch."""
     stopped_goal = GOAL_ACTIVE.is_set()
@@ -3596,25 +3925,11 @@ Rules:
 """
 
 
-def _call_planner_json(system_prompt: str, img_b64: str, prompt_text: str, temperature: float = 0.1) -> dict:
+def _call_planner_json(system_prompt: str, img_b64: str | None, prompt_text: str, temperature: float = 0.1) -> dict:
     import urllib.error
 
     keys = load_gemini_keys()
     planner_keys = _planner_ordered_keys(keys, advance=True)
-    body = json.dumps({
-        "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{
-            "role": "user",
-            "parts": [
-                {"inlineData": {"mimeType": "image/jpeg", "data": img_b64}},
-                {"text": prompt_text},
-            ],
-        }],
-        "generationConfig": {
-            "temperature": temperature,
-            "responseMimeType": "application/json",
-        },
-    }).encode("utf-8")
 
     try:
         req_timeout = max(5, min(20, int(os.getenv("DESKTOP_PLANNER_TIMEOUT", "8").strip() or "8")))
@@ -3634,7 +3949,9 @@ def _call_planner_json(system_prompt: str, img_b64: str, prompt_text: str, tempe
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         t_req0 = time.perf_counter()
         try:
-            out = _planner_post_json(url, body, timeout=req_timeout)
+            out = _post_planner_with_thinking_fallback(
+                url, system_prompt, img_b64, prompt_text, model_name, temperature, req_timeout, max_tokens=384
+            )
             _planner_record_latency(api_key, model_name, time.perf_counter() - t_req0)
             if had_failure:
                 print(f"[PLANNER] Fallback succeeded -> {model_name} (key #{disp_num}/{len(keys)})", flush=True)
@@ -3657,15 +3974,21 @@ def _call_planner_json(system_prompt: str, img_b64: str, prompt_text: str, tempe
             print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}", flush=True)
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            _planner_mark_cooldown(api_key, model_name, 15.0)
+            _planner_mark_cooldown(api_key, model_name, 45.0)
             is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
             if is_timeout:
                 report_network_sample(stall=True, reason="timeout")
                 model_timeouts[model_name] = model_timeouts.get(model_name, 0) + 1
-                if model_timeouts[model_name] >= 2:
+                now_cd = time.monotonic()
+                with _PLANNER_ROUTE_LOCK:
+                    cooled_count = sum(
+                        1 for _ak in planner_keys
+                        if _PLANNER_ROUTE_COOLDOWN.get(_planner_route_key(_ak, model_name), 0.0) > now_cd
+                    )
+                if model_timeouts[model_name] >= 2 or cooled_count >= 2:
                     stalled_models.add(model_name)
                     for _ak in planner_keys:
-                        _planner_mark_cooldown(_ak, model_name, 20.0)
+                        _planner_mark_cooldown(_ak, model_name, 90.0)
             had_failure = True
             safe_err = str(e).replace(api_key, "[KEY]")
             skip_note = " (skipping stalled model)" if model_name in stalled_models else ""
@@ -3677,32 +4000,66 @@ def _call_planner_json(system_prompt: str, img_b64: str, prompt_text: str, tempe
     raise RuntimeError("No planner models configured")
 
 
+_REAL_CALL_PLANNER_JSON = _call_planner_json
+
+
+def _verify_with_decisions(goal: str, image_b64: str | None, payload_json: str) -> dict | None:
+    if not decisions.is_enabled():
+        return None
+    try:
+        keys = load_gemini_keys()
+    except Exception:
+        return None
+    return decisions.verify_completion_fast(goal, image_b64, payload_json, keys)
+
+
 def _post_fast_json_raw(url: str, body: bytes, timeout: float) -> dict:
-    """Fast keep-alive POST returning raw Gemini JSON dict."""
+    """Fast pooled keep-alive POST returning raw Gemini JSON dict."""
     import urllib.error
     import requests
-    from requests.adapters import HTTPAdapter
 
-    sess = getattr(_PLANNER_HTTP_TLS, "session", None)
-    if sess is None:
-        sess = requests.Session()
-        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
-        sess.mount("https://", adapter)
-        sess.mount("http://", adapter)
-        _PLANNER_HTTP_TLS.session = sess
+    sess, pooled = _borrow_planner_http_session()
+    broken = False
     try:
         resp = sess.post(url, data=body, headers={"Content-Type": "application/json"}, timeout=timeout)
     except requests.exceptions.Timeout as exc:
+        broken = True
         raise TimeoutError(str(exc) or "timed out") from exc
     except requests.exceptions.RequestException as exc:
+        broken = True
         raise OSError(str(exc)) from exc
+    finally:
+        _return_planner_http_session(sess, pooled, broken=broken)
     if resp.status_code >= 400:
-        raise urllib.error.HTTPError(url, resp.status_code, resp.reason or "HTTP Error", resp.headers, None)
+        detail = _planner_http_detail(resp)
+        reason = resp.reason or "HTTP Error"
+        if detail:
+            reason = f"{reason} ({detail})"
+        raise urllib.error.HTTPError(url, resp.status_code, reason, resp.headers, None)
     return resp.json()
 
 
+def _post_fast_with_thinking_fallback(
+    url: str,
+    payload_builder,
+    model_name: str,
+    timeout: float,
+) -> dict:
+    import urllib.error
+
+    try:
+        return _post_fast_json_raw(url, payload_builder(model_name), timeout=timeout)
+    except urllib.error.HTTPError as e:
+        msg = str(e.reason or "").lower()
+        if e.code == 400 and model_name not in _NO_THINKING_CONFIG_MODELS and ("thinking" in msg or "unknown name" in msg):
+            with _PLANNER_ROUTE_LOCK:
+                _NO_THINKING_CONFIG_MODELS.add(model_name)
+            return _post_fast_json_raw(url, payload_builder(model_name), timeout=timeout)
+        raise
+
+
 def _check_visual_condition(condition: str, target: str = "") -> tuple[bool, str]:
-    """Low-cost on-change visual condition check (640px JPEG, flash-lite, 4.5s timeout, latency-sorted keys)."""
+    """Low-cost on-change visual condition check (Decisions fast path -> flash-lite w/ minimal thinking)."""
     import urllib.error
 
     cond_s = str(condition or "").strip()
@@ -3718,23 +4075,29 @@ def _check_visual_condition(condition: str, target: str = "") -> tuple[bool, str
         return False, ""
 
     keys = load_gemini_keys()
+    if decisions.is_enabled():
+        fast_res = decisions.verify_visual_condition_fast(cond_s, target, b64_img, keys)
+        if fast_res is not None:
+            return fast_res
     raw_order = _planner_ordered_keys(keys, advance=True)
     candidates = _get_fast_models()
     routes = _planner_route_candidates(raw_order, candidates)
-    body = json.dumps({
-        "systemInstruction": {"parts": [{"text": (
-            "Inspect the screenshot carefully and decide strictly whether the user's monitor condition is CURRENTLY TRUE on screen. "
-            'Reply ONLY JSON: {"matched": true or false, "reason": "short 3-8 word phrase"}.'
-        )}]},
-        "contents": [{
-            "role": "user",
-            "parts": [
-                {"inlineData": {"mimeType": "image/jpeg", "data": b64_img}},
-                {"text": f"Window: {target or 'any'}\nCondition: {cond_s}"},
-            ],
-        }],
-        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 64, "responseMimeType": "application/json"},
-    }).encode("utf-8")
+
+    def _mk_body(mn: str) -> bytes:
+        return json.dumps({
+            "systemInstruction": {"parts": [{"text": (
+                "Inspect the screenshot carefully and decide strictly whether the user's monitor condition is CURRENTLY TRUE on screen. "
+                'Reply ONLY JSON: {"matched": true or false, "reason": "short 3-8 word phrase"}.'
+            )}]},
+            "contents": [{
+                "role": "user",
+                "parts": [
+                    {"inlineData": {"mimeType": "image/jpeg", "data": b64_img}},
+                    {"text": f"Window: {target or 'any'}\nCondition: {cond_s}"},
+                ],
+            }],
+            "generationConfig": _planner_generation_config(mn, 0.0, max_tokens=64),
+        }).encode("utf-8")
 
     bad_keys: set[int] = set()
     for key_idx, api_key, model_name in routes:
@@ -3743,7 +4106,7 @@ def _check_visual_condition(condition: str, target: str = "") -> tuple[bool, str
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         t0 = time.perf_counter()
         try:
-            data = _post_fast_json_raw(url, body, timeout=4.5)
+            data = _post_fast_with_thinking_fallback(url, _mk_body, model_name, timeout=3.5)
             txt = "".join(str(p.get("text") or "") for p in (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []))
             parsed = json.loads(txt)
             _planner_record_latency(api_key, model_name, time.perf_counter() - t0)
@@ -3770,7 +4133,7 @@ def _generate_fast_chat_reply(
     recent_dialogue: list[str],
     transcript: list[dict],
 ) -> str:
-    """Text-only fast reply via flash-lite (no screenshot upload, maxOutputTokens=96, 4.5s timeout)."""
+    """Text-only fast reply via flash-lite (minimal thinking, maxOutputTokens=96, 3.5s timeout)."""
     import urllib.error
 
     keys = load_gemini_keys()
@@ -3786,11 +4149,17 @@ def _generate_fast_chat_reply(
         "Write ONLY the exact short reply message to send (1 concise natural sentence, no quotes, no prefixes). "
         "Reply WAIT if no reply is needed (e.g. just an emoji ack/system note)."
     )
-    body = json.dumps({
-        "systemInstruction": {"parts": [{"text": "You reply concisely and naturally on WhatsApp following the user's exact goal and language/tone. Never invent private facts, OTPs, or commitments. NEVER pretend you sent a file or reply with just a filename like 'Here is the file: foo.pdf'. If the contact is asking for or selecting a file/document, reply strictly SEND_FILE:<exact filename or topic>."}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.45, "maxOutputTokens": 96},
-    }).encode("utf-8")
+
+    def _mk_body(mn: str) -> bytes:
+        cfg: dict = {"temperature": 0.45, "maxOutputTokens": 96}
+        level = os.getenv("DESKTOP_PLANNER_THINKING_LEVEL", "minimal").strip().lower()
+        if level and level not in ("off", "none", "default") and mn.startswith("gemini-3") and mn not in _NO_THINKING_CONFIG_MODELS:
+            cfg["thinkingConfig"] = {"thinkingLevel": level}
+        return json.dumps({
+            "systemInstruction": {"parts": [{"text": "You reply concisely and naturally on WhatsApp following the user's exact goal and language/tone. Never invent private facts, OTPs, or commitments. NEVER pretend you sent a file or reply with just a filename like 'Here is the file: foo.pdf'. If the contact is asking for or selecting a file/document, reply strictly SEND_FILE:<exact filename or topic>."}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": cfg,
+        }).encode("utf-8")
 
     bad_keys: set[int] = set()
     for key_idx, api_key, model_name in routes:
@@ -3799,7 +4168,7 @@ def _generate_fast_chat_reply(
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         t0 = time.perf_counter()
         try:
-            data = _post_fast_json_raw(url, body, timeout=4.5)
+            data = _post_fast_with_thinking_fallback(url, _mk_body, model_name, timeout=3.5)
             txt = "".join(str(p.get("text") or "") for p in (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])).strip()
             txt = txt.strip(" \"'")
             _planner_record_latency(api_key, model_name, time.perf_counter() - t0)
@@ -4303,9 +4672,9 @@ def _focus_chat_input(fallback_xy: tuple[float, float] | None = None) -> bool:
     # 1. Fastest & deepest: cached FindAllBuildCache finds 'Type a message to <Name>' past node #700.
     cached_xy = _find_chat_composer_cached(min_x, min_y)
     if cached_xy is not None:
-        pyautogui.moveTo(cached_xy[0], cached_xy[1], duration=0.03)
+        pyautogui.moveTo(cached_xy[0], cached_xy[1], duration=0.02)
         pyautogui.click(cached_xy[0], cached_xy[1])
-        time.sleep(0.08)
+        time.sleep(0.04)
         return True
 
     # 2. Planner/fast-state exact coordinates when available.
@@ -4314,9 +4683,9 @@ def _focus_chat_input(fallback_xy: tuple[float, float] | None = None) -> bool:
         px, py, _, _ = _resolve_screen_xy(float(rx), float(ry))
         if (left + ww * 0.30) <= px <= (right - ww * 0.03) and (top + wh * 0.76) <= py <= (bottom - 10):
             print(f"[WATCH] Clicking planner composer fallback ({px}, {py})", flush=True)
-            pyautogui.moveTo(px, py, duration=0.03)
+            pyautogui.moveTo(px, py, duration=0.02)
             pyautogui.click(px, py)
-            time.sleep(0.08)
+            time.sleep(0.04)
             return True
 
     for label in ("Type a message", "Write a message", "Send a message", "Message"):
@@ -4325,9 +4694,9 @@ def _focus_chat_input(fallback_xy: tuple[float, float] | None = None) -> bool:
         edits = [h for h in in_composer if h["type"] in ("Edit", "ComboBox", "Document")]
         pick = edits[0] if edits else (in_composer[0] if in_composer and label != "Message" else None)
         if pick:
-            pyautogui.moveTo(pick["cx"], pick["cy"], duration=0.03)
+            pyautogui.moveTo(pick["cx"], pick["cy"], duration=0.02)
             pyautogui.click(pick["cx"], pick["cy"])
-            time.sleep(0.08)
+            time.sleep(0.04)
             return True
 
     # 3. Direct deep EditControl fallback (WhatsApp Desktop 2026 places 'Type a message to <Name>' past node #700).
@@ -4343,9 +4712,9 @@ def _focus_chat_input(fallback_xy: tuple[float, float] | None = None) -> bool:
                     and "search" not in nm_low
                     and any(k in nm_low for k in ("type a message", "write a message", "message", "reply"))
                 ):
-                    pyautogui.moveTo(e["cx"], e["cy"], duration=0.03)
+                    pyautogui.moveTo(e["cx"], e["cy"], duration=0.02)
                     pyautogui.click(e["cx"], e["cy"])
-                    time.sleep(0.08)
+                    time.sleep(0.04)
                     return True
         except Exception:
             pass
@@ -4356,9 +4725,9 @@ def _focus_chat_input(fallback_xy: tuple[float, float] | None = None) -> bool:
         fx = int(left + ww * 0.60)
         fy = int(top + wh * 0.91)
         print(f"[WATCH] Clicking chat-window composer fallback ({fx}, {fy})", flush=True)
-        pyautogui.moveTo(fx, fy, duration=0.03)
+        pyautogui.moveTo(fx, fy, duration=0.02)
         pyautogui.click(fx, fy)
-        time.sleep(0.08)
+        time.sleep(0.04)
         return True
     return False
 
@@ -4415,6 +4784,275 @@ def _send_chat_reply(
             return False, "Cancelled"
         pyautogui.press("enter")
         return True, ""
+
+
+def _is_attachment_send_label(name: str) -> bool:
+    low = " ".join(str(name or "").strip().lower().split())
+    if not low:
+        return False
+    if low == "send":
+        return True
+    if not low.startswith(("send ", "send,")):
+        return False
+    blocked = ("message", "voice", "audio", "sticker", "gif", "emoji", "contact", "location", "poll", "sending")
+    return not any(b in low for b in blocked)
+
+
+def _find_wa_green_send_button(sw: int, sh: int) -> tuple[int, int] | None:
+    """Locate WhatsApp's bright-green circular Send button in the bottom-right corner of the active window."""
+    try:
+        left, top, right, bottom = _active_window_box(sw, sh)
+        ww, wh = right - left, bottom - top
+        if ww < 300 or wh < 250:
+            return None
+        x1 = left + int(ww * 0.85)
+        y1 = top + int(wh * 0.82)
+        if right - x1 < 40 or bottom - y1 < 40:
+            return None
+        crop = np.asarray(ImageGrab.grab(bbox=(x1, y1, right, bottom)).convert("RGB"), dtype=np.int16)
+        r, g, b = crop[:, :, 0], crop[:, :, 1], crop[:, :, 2]
+        mask = (g >= 130) & ((g - r) >= 45) & ((g - b) >= 25)
+        ys, xs = np.where(mask)
+        count = int(xs.size)
+        win_area = max(1, ww * wh)
+        if count < max(80, int(win_area * 0.00025)) or count > int(win_area * 0.02):
+            return None
+        bw = int(xs.max() - xs.min() + 1)
+        bh = int(ys.max() - ys.min() + 1)
+        if bw < 16 or bh < 16:
+            return None
+        aspect = bw / max(1, bh)
+        fill = count / max(1, bw * bh)
+        if not (0.60 <= aspect <= 1.65) or not (0.45 <= fill <= 0.92):
+            return None
+        return (x1 + int(xs.mean()), y1 + int(ys.mean()))
+    except Exception:
+        return None
+
+
+def _inspect_chat_preview_ui(sw: int, sh: int) -> tuple[bool, tuple[int, int] | None]:
+    """Single-IPC UIA check for an open attachment preview caption box and/or Send button."""
+    left, top, right, bottom = _active_window_box(sw, sh)
+    ww, wh = right - left, bottom - top
+    min_x = left + ww * 0.72
+    min_y = top + wh * 0.65
+    has_caption = False
+    send_cands: list[tuple[int, int, int, int, int]] = []
+    fg_hwnd = _uia_fg_hwnd()
+    if not _uia_is_hwnd_slow(fg_hwnd):
+        try:
+            with auto.UIAutomationInitializerInThread():
+                import uiautomation.uiautomation as _u
+
+                root = _uia_root("active")
+                if root and root.Exists(0, 0):
+                    doc = _browser_document_root(root)
+                    sr = doc if doc is not None else root
+                    raw_sr = getattr(sr, "Element", None)
+                    if raw_sr is not None:
+                        uia = _get_fast_uia() or _u._AutomationClient.instance().IUIAutomation
+                        cond = uia.CreateOrConditionFromArray([
+                            uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.ButtonControl),
+                            uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.EditControl),
+                            uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.DocumentControl),
+                            uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.ImageControl),
+                            uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.GroupControl),
+                        ])
+                        cr = uia.CreateCacheRequest()
+                        cr.AddProperty(_u.PropertyId.NameProperty)
+                        cr.AddProperty(_u.PropertyId.ControlTypeProperty)
+                        cr.AddProperty(_u.PropertyId.BoundingRectangleProperty)
+                        cr.AddProperty(_u.PropertyId.IsOffscreenProperty)
+                        arr = raw_sr.FindAllBuildCache(4, cond, cr)
+                        for i in range(arr.Length if arr else 0):
+                            try:
+                                el = arr.GetElement(i)
+                                if el.CachedIsOffscreen:
+                                    continue
+                                nm = (el.CachedName or "").strip()
+                                if not nm:
+                                    continue
+                                rc = el.CachedBoundingRectangle
+                                if not rc or (rc.right - rc.left) <= 2 or (rc.bottom - rc.top) <= 2:
+                                    continue
+                                cx = int((rc.left + rc.right) // 2)
+                                cy = int((rc.top + rc.bottom) // 2)
+                                ctype = _u.ControlTypeNames.get(el.CachedControlType, "")
+                                nm_low = nm.lower()
+                                if ctype in ("EditControl", "DocumentControl") and "caption" in nm_low and cy >= top + wh * 0.55:
+                                    has_caption = True
+                                elif (
+                                    ctype in ("ButtonControl", "ImageControl", "GroupControl")
+                                    and cx >= min_x
+                                    and cy >= min_y
+                                    and _is_attachment_send_label(nm)
+                                ):
+                                    exact_rank = 0 if nm_low == "send" else 1
+                                    send_cands.append((exact_rank, -cy, -cx, cx, cy))
+                            except Exception:
+                                continue
+        except Exception:
+            pass
+    if not send_cands:
+        try:
+            for h in _find_ui_elements_by_name("Send", scope="active", max_depth=30):
+                nm = str(h.get("name") or "").strip()
+                if (
+                    h["cx"] >= min_x
+                    and h["cy"] >= min_y
+                    and _is_attachment_send_label(nm)
+                    and h.get("type") in ("Button", "Image", "Text", "Group")
+                ):
+                    exact_rank = 0 if nm.lower() == "send" else 1
+                    send_cands.append((exact_rank, -int(h["cy"]), -int(h["cx"]), int(h["cx"]), int(h["cy"])))
+        except Exception:
+            pass
+    send_xy = None
+    if send_cands:
+        send_cands.sort()
+        send_xy = (send_cands[0][3], send_cands[0][4])
+    return (has_caption or send_xy is not None), send_xy
+
+
+def _wait_for_chat_attachment_preview(
+    sw: int,
+    sh: int,
+    before_paste: np.ndarray | None,
+    before_green: tuple[int, int] | None,
+    is_video: bool = False,
+    aborted_fn=None,
+) -> tuple[bool, bool]:
+    """Wait for the attachment preview to appear and briefly stabilize (e.g. PDF thumbnail rendering)."""
+    preview_wait = 3.5 if is_video else 2.2
+    deadline = time.monotonic() + preview_wait
+    appeared = False
+    last_t: np.ndarray | None = None
+    while time.monotonic() < deadline:
+        if aborted_fn is not None and aborted_fn():
+            return False, True
+        time.sleep(0.08)
+        cur_t = _screen_thumb()
+        if before_paste is not None and cur_t is not None and _thumb_changed(before_paste, cur_t):
+            appeared = True
+            last_t = cur_t
+            break
+        green_now = _find_wa_green_send_button(sw, sh) if before_green is None else None
+        if green_now is not None:
+            appeared = True
+            last_t = cur_t
+            break
+        ui_open, _ = _inspect_chat_preview_ui(sw, sh)
+        if ui_open:
+            appeared = True
+            last_t = cur_t
+            break
+    if not appeared:
+        return False, False
+    settle_deadline = time.monotonic() + (1.6 if is_video else 1.0)
+    while time.monotonic() < settle_deadline:
+        if aborted_fn is not None and aborted_fn():
+            return False, True
+        time.sleep(0.12)
+        cur_t = _screen_thumb()
+        if last_t is not None and cur_t is not None and not _thumb_changed(last_t, cur_t):
+            break
+        if cur_t is not None:
+            last_t = cur_t
+    return True, False
+
+
+def _submit_chat_attachment_preview(
+    sw: int,
+    sh: int,
+    before_green: tuple[int, int] | None,
+    caption: str = "",
+    aborted_fn=None,
+) -> tuple[bool, str, np.ndarray | None]:
+    """Submit an open WhatsApp/chat attachment preview via Enter, falling back to clicking Send if still open."""
+    cap = str(caption or "").strip()
+    if cap:
+        _type_unicode_text(cap, interval=min(0.012, 2.0 / max(1, len(cap))))
+        time.sleep(0.05)
+    if aborted_fn is not None and aborted_fn():
+        return False, "cancelled", None
+
+    saw_preview_signal = False
+
+    def _preview_state() -> tuple[bool, tuple[int, int] | None]:
+        """Return (is_open, send_xy) and remember if a WhatsApp/caption preview indicator was seen."""
+        nonlocal saw_preview_signal
+        ui_open, ui_send_xy = _inspect_chat_preview_ui(sw, sh)
+        green_xy = _find_wa_green_send_button(sw, sh)
+        green_is_new = green_xy is not None and before_green is None
+        send_xy = ui_send_xy or (green_xy if (green_is_new or ui_open) else None)
+        is_open = bool(ui_open or green_is_new)
+        if is_open:
+            saw_preview_signal = True
+        return is_open, send_xy
+
+    def _wait_closed(before_t: np.ndarray | None, timeout_s: float) -> tuple[bool, bool, tuple[int, int] | None, np.ndarray | None]:
+        deadline = time.monotonic() + timeout_s
+        last_xy: tuple[int, int] | None = None
+        after_t: np.ndarray | None = None
+        while True:
+            if aborted_fn is not None and aborted_fn():
+                return False, True, None, after_t
+            after_t = _screen_thumb()
+            last_open, last_xy = _preview_state()
+            changed = (before_t is not None and after_t is not None and _thumb_changed(before_t, after_t))
+            if not last_open and (changed or (saw_preview_signal and before_t is not None and after_t is not None)):
+                return True, False, last_xy, after_t
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.12)
+        return False, False, last_xy, after_t
+
+    before_send_t = _screen_thumb()
+    _preview_state()
+    pyautogui.press("enter")
+    closed, aborted, send_xy, _after_enter_t = _wait_closed(before_send_t, 0.70)
+    if aborted:
+        return False, "cancelled", before_send_t
+    if closed:
+        return True, "enter", before_send_t
+
+    # Preview stayed open (or Enter showed no visible change) — click the Send button directly.
+    clicked_send = False
+    for attempt in range(2):
+        if aborted_fn is not None and aborted_fn():
+            return False, "cancelled", before_send_t
+        if send_xy is None:
+            _, send_xy = _preview_state()
+        if send_xy is not None:
+            attempt_before = _screen_thumb()
+            pyautogui.moveTo(send_xy[0], send_xy[1], duration=0.03)
+            pyautogui.click(send_xy[0], send_xy[1])
+            clicked_send = True
+            closed, aborted, send_xy, _ = _wait_closed(attempt_before, 0.85)
+            if aborted:
+                return False, "cancelled", before_send_t
+            if closed:
+                return True, "send_button", before_send_t
+        elif attempt == 0:
+            time.sleep(0.15)
+            continue
+        # If button click still left the modal open (e.g. just finished rendering/focusing), press Enter once more.
+        if attempt == 0:
+            time.sleep(0.15)
+            attempt_before = _screen_thumb()
+            pyautogui.press("enter")
+            closed, aborted, send_xy, _ = _wait_closed(attempt_before, 0.65)
+            if aborted:
+                return False, "cancelled", before_send_t
+            if closed:
+                return True, "enter_retry", before_send_t
+
+    still_open, _ = _preview_state()
+    if still_open:
+        return False, "preview_still_open", before_send_t
+    if clicked_send:
+        return True, "send_button_unverified", before_send_t
+    return True, "enter_unverified", before_send_t
 
 
 def _send_chat_file_reply(
@@ -4485,21 +5123,20 @@ def _send_chat_file_reply(
         except Exception:
             pass
         before_paste = _screen_thumb()
+        before_green = _find_wa_green_send_button(sw, sh)
         paste_res = file_dlg.run_clipboard_action(action="paste", file_query=str(p))
         if not paste_res.get("ok"):
             return False, f"paste_failed:{paste_res.get('error') or 'clipboard error'}"
-        preview_wait = 3.5 if p.suffix.lower() in file_index.VIDEO_EXTS else 1.8
-        preview_ready = False
-        deadline_p = time.monotonic() + preview_wait
-        while time.monotonic() < deadline_p:
-            if _aborted():
-                return False, "Cancelled"
-            time.sleep(0.12)
-            after_t = _screen_thumb()
-            if before_paste is not None and after_t is not None and _thumb_changed(before_paste, after_t):
-                preview_ready = True
-                time.sleep(0.25)
-                break
+        preview_ready, aborted = _wait_for_chat_attachment_preview(
+            sw,
+            sh,
+            before_paste=before_paste,
+            before_green=before_green,
+            is_video=p.suffix.lower() in file_index.VIDEO_EXTS,
+            aborted_fn=_aborted,
+        )
+        if aborted:
+            return False, "Cancelled"
         if not preview_ready:
             return False, f"preview_not_ready:{p.name}"
         if _aborted():
@@ -4508,35 +5145,17 @@ def _send_chat_file_reply(
         if not hdr_ok2:
             print(f"[WATCH BLOCKED] Chat switched to '{hdr_seen2}' before sending file (expected '{contact}')", flush=True)
             return False, f"wrong_header:{hdr_seen2}"
-        cap = str(caption or "").strip()
-        if cap:
-            _type_unicode_text(cap, interval=min(0.012, 2.0 / max(1, len(cap))))
-            time.sleep(0.08)
-        before_send_t = after_t
-        pyautogui.press("enter")
-        time.sleep(0.45)
-        try:
-            after_send_t = _screen_thumb()
-        except Exception:
-            after_send_t = None
-        # WhatsApp Desktop 2026 attachment preview sometimes leaves the modal open after Enter — click Send directly!
-        if before_send_t is not None and after_send_t is not None and not _thumb_changed(before_send_t, after_send_t):
-            try:
-                left_b, top_b, right_b, bottom_b = _active_window_box(sw, sh)
-                send_hits = [
-                    h for h in _find_ui_elements_by_name("Send", scope="active", max_depth=30)
-                    if h["cx"] >= left_b + (right_b - left_b) * 0.72
-                    and h["cy"] >= top_b + (bottom_b - top_b) * 0.65
-                    and str(h.get("name") or "").strip().lower().startswith("send")
-                    and h.get("type") in ("Button", "Image", "Text", "Group")
-                ]
-                if send_hits:
-                    send_hits.sort(key=lambda h: (-h["cy"], -h["cx"]))
-                    pyautogui.moveTo(send_hits[0]["cx"], send_hits[0]["cy"], duration=0.03)
-                    pyautogui.click(send_hits[0]["cx"], send_hits[0]["cy"])
-                    time.sleep(0.30)
-            except Exception:
-                pass
+        sent_ok, send_mode, _ = _submit_chat_attachment_preview(
+            sw,
+            sh,
+            before_green=before_green,
+            caption=caption,
+            aborted_fn=_aborted,
+        )
+        if not sent_ok:
+            if send_mode == "cancelled":
+                return False, "Cancelled"
+            return False, f"send_button_unconfirmed:{p.name}"
         return True, p.name
 
 
@@ -5348,7 +5967,7 @@ def start_watch_chat(
 
 
 
-def execute_goal_loop(goal: str, max_steps: int = 12) -> tuple[dict, str | None]:
+def execute_goal_loop(goal: str, max_steps: int | None = None) -> tuple[dict, str | None]:
     with nav.DESKTOP:
         return _execute_goal(goal, max_steps)
 
@@ -5372,16 +5991,30 @@ def _execute_goal(goal, max_steps):
                 "list_ui_elements, click_screen, type_text, or press_hotkey."
             ),
         }, None
-    max_steps = max(1, min(15, int(max_steps or 12)))
+    if max_steps is None:
+        try:
+            max_steps = max(0, int(os.getenv("DESKTOP_MAX_GOAL_STEPS", "0").strip() or "0"))
+        except ValueError:
+            max_steps = 0
+    else:
+        try:
+            max_steps = max(0, int(max_steps))
+        except (TypeError, ValueError):
+            max_steps = 0
+    unlimited = max_steps <= 0
     GOAL_CANCEL.clear()
     _clear_goal_steers()
     GOAL_ACTIVE.set()
     history: list[dict] = []
     goal_steers: list[str] = []
-    print(f"\n[GOAL START] {goal} (max {max_steps} steps, planner={PLANNER_MODEL})", flush=True)
+    cap_label = "unlimited" if unlimited else f"max {max_steps} steps"
+    print(f"\n[GOAL START] {goal} ({cap_label}, planner={PLANNER_MODEL})", flush=True)
 
     last_img: str | None = None
     reuse_img: str | None = None
+    reuse_dom: dict | None = None
+    force_vision = False
+    dom_only_enabled = os.getenv("DESKTOP_DOM_ONLY_STEPS", "1").strip().lower() not in ("0", "false", "no", "off")
     taskbar_ui: list[dict] = []
     last_fail_sig: tuple[str, str] | None = None
     last_step_unverified = False
@@ -5391,40 +6024,98 @@ def _execute_goal(goal, max_steps):
     explorer = explore.Explorer(goal)
     previous_controls = set()
     attempted = set()
+    repeat_counts: dict[tuple, int] = {}
+    stall_streak = 0
+    MAX_STALL_STREAK = 6
+    MAX_REPEAT_ACTION = 3
     route = []
     route_id = None
     motion = None
+    last_dom_warn: tuple[str, str] | None = None
+    free_retries = 0
+    MAX_FREE_RETRIES = 6
     try:
-        local_selection = nav.select_model(sys.modules[__name__], goal, max_steps)
+        planner_max_dim = max(960, min(2048, int(os.getenv("DESKTOP_PLANNER_MAX_DIM", "1200").strip() or "1200")))
+    except ValueError:
+        planner_max_dim = 1200
+    try:
+        planner_quality = max(55, min(90, int(os.getenv("DESKTOP_PLANNER_QUALITY", "65").strip() or "65")))
+    except ValueError:
+        planner_quality = 65
+    try:
+        local_selection = nav.select_model(sys.modules[__name__], goal, 15 if unlimited else max_steps)
         if local_selection is not None:
             return local_selection
         if time.monotonic() < _PLANNER_COOLDOWN_UNTIL:
             return {"ok": False, "planner_unavailable": True, "summary": "Planner on cooldown."}, None
-        for step in range(1, max_steps + 1):
+        step = 1
+        while unlimited or step <= max_steps:
+            has_more_steps = unlimited or step < max_steps
+            step_lbl = str(step) if unlimited else f"{step}/{max_steps}"
             if GOAL_CANCEL.is_set() or APP_EXIT.is_set():
                 return {"ok": False, "cancelled": True, "summary": "Stopped."}, last_img
 
             t_step0 = time.monotonic()
             observed_hwnd = _uia_fg_hwnd()
             active_win = _active_window_title()
-            cdp_dom = cdp.snapshot(max_items=60) if cdp.is_foreground_cdp(active_win) else None
-            if cdp_dom and cdp_dom.get("ok"):
-                img_b64 = reuse_img or capture_screen_jpeg_b64(max_dim=960, quality=65, grid=True, som=False)
+            cdp_dom = None
+            if cdp.is_foreground_cdp(active_win):
+                raw_dom = reuse_dom if (reuse_dom and reuse_dom.get("ok")) else cdp.snapshot(max_items=60)
+                reuse_dom = None
+                if raw_dom and raw_dom.get("ok"):
+                    if raw_dom.get("is_loading") and not GOAL_CANCEL.is_set():
+                        # Wait locally for transient loading/skeleton states instead of spending an LLM step on wait_for_screen.
+                        dom_wait_deadline = time.monotonic() + 3.5
+                        while raw_dom.get("is_loading") and time.monotonic() < dom_wait_deadline and not GOAL_CANCEL.is_set() and not APP_EXIT.is_set():
+                            time.sleep(0.25)
+                            nxt_dom = cdp.snapshot(max_items=60)
+                            if nxt_dom and nxt_dom.get("ok"):
+                                raw_dom = nxt_dom
+                            else:
+                                break
+                    cdp_dom = raw_dom
+                else:
+                    dom_err = str((raw_dom or {}).get("error") or "empty snapshot")[:140]
+                    warn_key = (active_win[:80], dom_err)
+                    if warn_key != last_dom_warn:
+                        last_dom_warn = warn_key
+                        print(f"[EXT] DOM snapshot unavailable ({dom_err}); falling back to UIA/OCR.", flush=True)
+            else:
+                reuse_dom = None
+            if cdp_dom is not None:
+                need_shot = (
+                    not dom_only_enabled
+                    or force_vision
+                    or bool(cdp_dom.get("needs_vision"))
+                    or bool(cdp_dom.get("has_canvas"))
+                    or bool(cdp_dom.get("is_loading"))
+                    or last_step_unverified
+                    or deep_navigation
+                )
+                force_vision = False
+                if need_shot:
+                    use_sharp = bool(cdp_dom.get("has_canvas")) or deep_navigation
+                    shot_dim = max(planner_max_dim, 1440) if use_sharp else planner_max_dim
+                    shot_q = max(planner_quality, 75) if use_sharp else planner_quality
+                    img_b64 = reuse_img or capture_screen_jpeg_b64(max_dim=shot_dim, quality=shot_q, grid=True, som=False)
+                else:
+                    img_b64 = None
                 som_tags = []
                 items = [
                     {"name": e["label"], "type": e["role"] or e["tag"], "cx": e["x"], "cy": e["y"], "id": e["id"]}
                     for e in cdp_dom.get("items") or []
                 ]
             else:
-                cdp_dom = None
-                img_b64 = reuse_img or capture_screen_jpeg_b64(max_dim=960, quality=65, grid=True, som=True)
+                force_vision = False
+                img_b64 = reuse_img or capture_screen_jpeg_b64(max_dim=planner_max_dim, quality=planner_quality, grid=True, som=True)
                 som_tags = get_som_tags_summary()[:45]
                 items = nav.PREP.take(observed_hwnd, active_win) if step == 1 else None
                 if items is None:
                     items = _collect_ui_elements("active", max_depth=20 if deep_navigation else 14,
                                                  max_items=250 if deep_navigation else 80)
             reuse_img = None
-            last_img = img_b64
+            if img_b64:
+                last_img = img_b64
             open_wins = sorted({t.strip() for t in pyautogui.getAllTitles() if t and t.strip()})
             active_ui = [{"name": e["name"], "type": e["type"]} for e in items]
             names = {(e["name"],e["type"]) for e in active_ui}
@@ -5446,16 +6137,17 @@ def _execute_goal(goal, max_steps):
                     visible_text = []
 
             context = {
-                "step": f"{step}/{max_steps}",
+                "step": step_lbl,
                 "active_window": active_win,
                 "open_windows": open_wins[:25],
                 "visible_text": visible_text,
-                "active_ui_elements": active_ui,
+                "active_ui_elements": [] if cdp_dom is not None else active_ui,
                 "taskbar_ui_elements": taskbar_ui,
                 "tags": som_tags,
                 "newly_visible_controls": newly_visible[:30],
                 "previous_verified_route": nav.ROUTES.get(route_id, ()),
                 "expanded_scan": deep_navigation,
+                "vision_attached": img_b64 is not None,
             }
             if cdp_dom is not None:
                 context["cdp_dom"] = {
@@ -5467,6 +6159,10 @@ def _execute_goal(goal, max_steps):
                     "items": (cdp_dom.get("items") or [])[:50],
                     "file_inputs": (cdp_dom.get("file_inputs") or [])[:12],
                     "text_excerpt": cdp_dom.get("text_excerpt", ""),
+                    "modal_open": bool(cdp_dom.get("modal_open")),
+                    "has_canvas": bool(cdp_dom.get("has_canvas")),
+                    "is_loading": bool(cdp_dom.get("is_loading")),
+                    "needs_vision": bool(cdp_dom.get("needs_vision")),
                 }
 
             if deep_navigation:
@@ -5486,6 +6182,8 @@ def _execute_goal(goal, max_steps):
                 for s in new_steers:
                     history.append({"step": step, "action": "user_steering", "note": s})
                 attempted.clear()
+                repeat_counts.clear()
+                stall_streak = 0
                 last_fail_sig = None
                 done_recheck_count = 0
                 deep_navigation = False
@@ -5497,13 +6195,19 @@ def _execute_goal(goal, max_steps):
             if goal_steers:
                 context["user_corrections"] = list(goal_steers)
             t_scan = time.monotonic() - t_step0
+            if (observed_hwnd != _uia_fg_hwnd() or active_win != _active_window_title()) and free_retries < MAX_FREE_RETRIES:
+                free_retries += 1
+                new_win = _active_window_title()
+                print(f"[GOAL {step_lbl}] Window changed during scan ({active_win!r} -> {new_win!r}); rescanning.", flush=True)
+                reuse_img = None
+                continue
             t_plan0 = time.monotonic()
             try:
                 plan = _plan_next_step(effective_goal, img_b64, context, history)
                 _PLANNER_CONSECUTIVE_ERRS = 0
                 _PLANNER_COOLDOWN_UNTIL = 0.0
             except Exception as e:
-                print(f"[GOAL {step}/{max_steps}] planner error: {e}", flush=True)
+                print(f"[GOAL {step_lbl}] planner error: {e}", flush=True)
                 err_str = str(e)
                 low_err = err_str.lower()
                 if any(tok in low_err for tok in ("429", "404", "500", "502", "503", "504", "service unavailable", "timed out", "cancelled")) or isinstance(e, (TimeoutError, InterruptedError)):
@@ -5523,6 +6227,7 @@ def _execute_goal(goal, max_steps):
                         ),
                     }, last_img
                 history.append({"step": step, "error": f"planner_error: {e}"})
+                step += 1
                 continue
 
             if GOAL_CANCEL.is_set():
@@ -5541,6 +6246,8 @@ def _execute_goal(goal, max_steps):
                 goal_steers.extend(late_steers)
                 del goal_steers[:-6]
                 attempted.clear()
+                repeat_counts.clear()
+                stall_streak = 0
                 last_fail_sig = None
                 done_recheck_count = 0
                 deep_navigation = False
@@ -5551,20 +6258,37 @@ def _execute_goal(goal, max_steps):
                         "note": s,
                         "skipped_stale_action": f"{action}({plan.get('args') or {}})",
                     })
-                print(f"[GOAL {step}/{max_steps}] Replanning with new user steering (skipped stale {action}).", flush=True)
+                print(f"[GOAL {step_lbl}] Replanning with new user steering (skipped stale {action}).", flush=True)
+                if free_retries < MAX_FREE_RETRIES:
+                    free_retries += 1
+                else:
+                    step += 1
                 continue
             action_args = plan.get("args") or {}
             thought = str(plan.get("thought") or "")
             summary = str(plan.get("summary") or "")
             t_plan = time.monotonic() - t_plan0
-            print(f"[GOAL {step}/{max_steps}] (scan={t_scan:.2f}s, plan={t_plan:.2f}s) {thought} -> {action}({action_args})", flush=True)
+            mode_tag = "dec" if plan.get("_via_decision") else ("dom" if img_b64 is None else ("dom+img" if cdp_dom is not None else "ui+img"))
+            print(f"[GOAL {step_lbl}] ({mode_tag}, scan={t_scan:.2f}s, plan={t_plan:.2f}s) {thought} -> {action}({action_args})", flush=True)
 
             if APP_EXIT.is_set():
                 return {"ok":False, "cancelled":True, "summary":"Stopped."}, last_img
+            if action == "see_screen":
+                force_vision = True
+                reuse_img = None
+                if free_retries < MAX_FREE_RETRIES:
+                    free_retries += 1
+                else:
+                    step += 1
+                continue
             if (observed_hwnd != _uia_fg_hwnd() or active_win != _active_window_title()):
                 new_win = _active_window_title()
                 print(f"    ↳ skipped: window changed during planning ({active_win!r} -> {new_win!r})", flush=True)
                 history.append({"step": step, "action": "reinspect", "result": {"error": "Window changed during planning."}})
+                if free_retries < MAX_FREE_RETRIES:
+                    free_retries += 1
+                else:
+                    step += 1
                 continue
             if action in ("scroll_screen", "hover_screen") and last_fail_sig == (
                     action, json.dumps(action_args, sort_keys=True, ensure_ascii=False)):
@@ -5575,7 +6299,7 @@ def _execute_goal(goal, max_steps):
                     action, summary = "failed", "Repeated target in the same view."
                 else:
                     attempted.add(signature)
-            if action in ("failed", "explore") and step < max_steps and not explore.blocked(plan):
+            if action in ("failed", "explore") and has_more_steps and not explore.blocked(plan):
                 explicit = action == "explore"
                 old_target = explorer.target
                 if explicit:
@@ -5586,6 +6310,7 @@ def _execute_goal(goal, max_steps):
                         history.append({"step":step, "action":"inspect_navigation", "result":{
                             "ok":False, "error":summary,
                             "hint":"Inspect newly listed routes, search, and alternate parents before giving up."}})
+                        step += 1
                         continue
                 if "exploration" not in context or (old_target != explorer.target and "id" not in action_args):
                     explorer.observe(sys.modules[__name__], observed_hwnd, active_win)
@@ -5597,6 +6322,7 @@ def _execute_goal(goal, max_steps):
                     _invalidate_som_tags()
                     history.append({"step":step,"action":"explore","result":outcome})
                     last_fail_sig = None
+                    step += 1
                     continue
                 fallback = None
                 if route_index is None:
@@ -5605,12 +6331,14 @@ def _execute_goal(goal, max_steps):
                     action, action_args = fallback
                     if action == "click_ui_element":
                         if action_args["name"] in route:
+                            step += 1
                             continue
                         action_args["_explore_exact"] = True
                     print(f"[EXPLORE] {action}", flush=True)
                 elif explicit:
                     history.append({"step":step,"action":"explore","result":{"ok":False,
                         "hint":"No matching native route. Use screenshot to locate app search, tabs, hover menus, or aim scroll_screen inside a different pane. Do not repeat an empty scan."}})
+                    step += 1
                     continue
             if action == "explore":
                 action = "failed"
@@ -5627,7 +6355,7 @@ def _execute_goal(goal, max_steps):
                     ]
                     print(f"[GOAL VERIFY] Blocked completion — confirmation popup still open: {open_popup['prompt']}", flush=True)
                     done_recheck_count += 1
-                    if done_recheck_count <= MAX_DONE_RECHECKS and step < max_steps:
+                    if done_recheck_count <= MAX_DONE_RECHECKS and has_more_steps:
                         reuse_img = None
                         history.append({
                             "step": step,
@@ -5642,6 +6370,7 @@ def _execute_goal(goal, max_steps):
                                 "hint": "A confirmation popup is still open! Do NOT return done — click the exact requested popup option (or fail/ask if ambiguous), then verify it closed.",
                             },
                         })
+                        step += 1
                         continue
                     fail_summary = f"Goal not completed — confirmation popup still open: {open_popup['prompt']}"
                     print(f"[GOAL INCOMPLETE] {fail_summary}\n", flush=True)
@@ -5673,7 +6402,7 @@ def _execute_goal(goal, max_steps):
                                 "file_inputs": (fresh_dom.get("file_inputs") or [])[:12],
                                 "text_excerpt": fresh_dom.get("text_excerpt", ""),
                             }
-                    fresh_verify_img = capture_screen_jpeg_b64(max_dim=960, quality=65, grid=True, som=False)
+                    fresh_verify_img = capture_screen_jpeg_b64(max_dim=planner_max_dim, quality=planner_quality, grid=True, som=False)
                     if fresh_verify_img:
                         verify_img = fresh_verify_img
                         last_img = fresh_verify_img
@@ -5692,14 +6421,17 @@ def _execute_goal(goal, max_steps):
                     goal_steers.extend(verify_steers)
                     del goal_steers[:-6]
                     attempted.clear()
+                    repeat_counts.clear()
+                    stall_streak = 0
                     last_fail_sig = None
                     done_recheck_count = 0
                     deep_navigation = False
                     reuse_img = None
                     for s in verify_steers:
                         history.append({"step": step, "action": "user_steering", "note": s})
-                    if step < max_steps:
+                    if has_more_steps:
                         print(f"[GOAL VERIFY] Paused completion — new user steering arrived.", flush=True)
+                        step += 1
                         continue
                     fail_summary = "Goal not finished — new user steering arrived: " + " | ".join(verify_steers)
                     print(f"[GOAL INCOMPLETE] {fail_summary}\n", flush=True)
@@ -5723,7 +6455,7 @@ def _execute_goal(goal, max_steps):
                     else:
                         print(f"[GOAL VERIFY] Incomplete — {verify_reason or 'final state unconfirmed.'}", flush=True)
                     done_recheck_count += 1
-                    if done_recheck_count <= MAX_DONE_RECHECKS and step < max_steps:
+                    if done_recheck_count <= MAX_DONE_RECHECKS and has_more_steps:
                         reuse_img = None
                         history.append({
                             "step": step,
@@ -5740,6 +6472,7 @@ def _execute_goal(goal, max_steps):
                                 ),
                             },
                         })
+                        step += 1
                         continue
                     rem_msg = "; ".join(remaining_steps[:4])
                     fail_summary = (
@@ -5759,12 +6492,18 @@ def _execute_goal(goal, max_steps):
                     }, last_img
                 print(f"[GOAL VERIFY] Verified complete — {proof}", flush=True)
                 nav.remember(route_id, route)
-                print(f"[GOAL DONE] {summary or proof}\n", flush=True)
+                evidence_text = str(plan.get("evidence") or "").strip()
+                is_dec_proof = proof.startswith("Verified via ")
+                final_summary = (summary or evidence_text or proof) if is_dec_proof else (summary or proof)
+                final_evidence = (evidence_text or proof) if is_dec_proof else proof
+                print(f"[GOAL DONE] {final_summary}\n", flush=True)
                 return {
                     "ok": True,
                     "goal": goal,
                     "steps_taken": step - 1,
-                    "summary": proof, "evidence": proof,
+                    "summary": final_summary,
+                    "evidence": final_evidence,
+                    "verification": proof,
                     "verified": True,
                     "active_window": active_win,
                 }, last_img
@@ -5772,14 +6511,19 @@ def _execute_goal(goal, max_steps):
             if action == "failed":
                 print(f"[GOAL FAILED] {summary}\n", flush=True)
                 msg_fail = summary or "Couldn't finish that."
-                return {
+                is_cancelled = str(plan.get("reason") or "").strip().lower() == "cancelled"
+                out_fail = {
                     "ok": False,
                     "goal": goal,
                     "steps_taken": step - 1,
                     "error": msg_fail,
                     "summary": msg_fail,
                     "active_window": active_win,
-                }, last_img
+                }
+                if is_cancelled:
+                    out_fail["cancelled"] = True
+                    out_fail["note"] = "Do NOT restart or resume this cancelled goal or claim it completed unless the user asks again."
+                return out_fail, last_img
 
             if action == "wait":
                 secs = max(0.25, min(4.0, float(action_args.get("seconds") or 1.5)))
@@ -5799,10 +6543,33 @@ def _execute_goal(goal, max_steps):
                 done_recheck_count = 0
                 history.append({"step": step, "thought": thought, "action": action, "result": w_res})
                 print(f"    ↳ smart-wait: settled={w_res.get('settled')} waited={w_res.get('waited')}s changed={w_res.get('changed')}", flush=True)
+                step += 1
                 continue
 
             if action in ("click_ui_element", "click_tag", "focus_window", "open_app", "manage_tabs", "type_text", "press_hotkey", "hover_screen", "scroll_screen", "click_screen", "read_image_text", "cdp_open", "cdp_snapshot", "cdp_click", "cdp_type", "cdp_select", "cdp_scroll", "cdp_navigate", "upload_file", "wait_for_screen"):
                 act_sig = (action, json.dumps(action_args, sort_keys=True, ensure_ascii=False))
+                dom_url = str((cdp_dom or {}).get("url") or "")
+                scroll_y = int(((cdp_dom or {}).get("scroll") or {}).get("y") or 0)
+                loop_key = (observed_hwnd, dom_url or active_win, scroll_y, act_sig[0], act_sig[1])
+                is_scroll_or_wait = action in ("scroll_screen", "cdp_scroll", "wait_for_screen")
+                if not is_scroll_or_wait:
+                    repeat_counts[loop_key] = repeat_counts.get(loop_key, 0) + 1
+                if repeat_counts.get(loop_key, 0) >= MAX_REPEAT_ACTION:
+                    msg_loop = f"Stopped after repeating {action} {MAX_REPEAT_ACTION} times in the same view without progressing."
+                    print(f"[GOAL LOOP] {msg_loop}\n", flush=True)
+                    return {
+                        "ok": False,
+                        "goal": goal,
+                        "steps_taken": step - 1,
+                        "error": msg_loop,
+                        "summary": msg_loop,
+                        "instruction": (
+                            "The goal is NOT complete — Jarvis detected a repeated action loop. "
+                            "Do NOT claim it succeeded; report where it got stuck and ask how to proceed."
+                        ),
+                        "active_window": _active_window_title(),
+                        "history": history[-4:],
+                    }, last_img
                 if last_fail_sig is not None and act_sig == last_fail_sig:
                     history.append({
                         "step": step,
@@ -5816,6 +6583,7 @@ def _execute_goal(goal, max_steps):
                         },
                     })
                     print(f"    ↳ blocked duplicate failing action: {action}({action_args})", flush=True)
+                    step += 1
                     continue
                 try:
                     if action == "scroll_screen" and ("x" not in action_args or "y" not in action_args):
@@ -5823,7 +6591,7 @@ def _execute_goal(goal, max_steps):
                     if action in ("scroll_screen", "hover_screen"):
                         x, y, _, _ = _resolve_screen_xy(float(action_args["x"]), float(action_args["y"]))
                         motion = (x, y, _screen_patch(x, y, 150, 110), names)
-                    nav.LOCAL.next_frame = step < max_steps
+                    nav.LOCAL.next_frame = has_more_steps
                     nav.LOCAL.observed = observed_hwnd
                     t_act0 = time.monotonic()
                     try:
@@ -5839,7 +6607,25 @@ def _execute_goal(goal, max_steps):
                     if after_img:
                         last_img = after_img
                         reuse_img = after_img
-                    compact = {k: v for k, v in res.items() if k not in ("verify", "tags", "elements", "matches", "available_elements")}
+                    if action in ("cdp_click", "cdp_type", "cdp_select", "cdp_scroll", "cdp_navigate") and res.get("ok") and ("items" in res or "dom_items" in res):
+                        snap_items = res.get("items") if isinstance(res.get("items"), list) else res.get("dom_items")
+                        reuse_dom = {
+                            "ok": True,
+                            "url": res.get("url", ""),
+                            "title": res.get("title", ""),
+                            "items": snap_items or [],
+                            "file_inputs": res.get("file_inputs") or [],
+                            "text_excerpt": res.get("text_excerpt", ""),
+                            "scroll": res.get("scroll") or {},
+                            "ready_state": res.get("ready_state", "complete"),
+                            "has_canvas": bool(res.get("has_canvas")),
+                            "is_loading": bool(res.get("is_loading")),
+                            "needs_vision": bool(res.get("needs_vision")),
+                            "modal_open": bool(res.get("modal_open")),
+                        }
+                    else:
+                        reuse_dom = None
+                    compact = {k: v for k, v in res.items() if k not in ("verify", "tags", "elements", "matches", "available_elements", "items", "dom_items", "file_inputs")}
                     failed_or_flat = (
                         res.get("ok") is False
                         or (
@@ -5855,21 +6641,47 @@ def _execute_goal(goal, max_steps):
                     last_step_unverified = failed_or_flat
                     if not failed_or_flat:
                         done_recheck_count = 0
+                        stall_streak = 0
+                    else:
+                        stall_streak += 1
                     last_fail_sig = act_sig if failed_or_flat else None
                     history.append({"step": step, "thought": thought, "action": action, "args": action_args, "result": compact})
                     print(f"    ↳ act={t_act:.2f}s result: {compact}", flush=True)
+                    if stall_streak >= MAX_STALL_STREAK:
+                        msg_stall = f"Stopped after {stall_streak} consecutive steps made no progress."
+                        print(f"[GOAL STALL] {msg_stall}\n", flush=True)
+                        return {
+                            "ok": False,
+                            "goal": goal,
+                            "steps_taken": step,
+                            "error": msg_stall,
+                            "summary": msg_stall,
+                            "instruction": (
+                                "The goal is NOT complete — multiple steps made no progress. "
+                                "Do NOT claim it succeeded; report honestly what step was reached and ask how to proceed."
+                            ),
+                            "active_window": _active_window_title(),
+                            "history": history[-4:],
+                        }, last_img
                 except Exception as e:
                     last_step_unverified = True
                     last_fail_sig = act_sig
                     history.append({"step": step, "thought": thought, "action": action, "args": action_args, "result": {"ok": False, "error": str(e)}})
             else:
                 history.append({"step": step, "thought": thought, "action": action, "result": {"ok": False, "error": f"Unsupported action '{action}'"}})
+            step += 1
 
+        msg_limit = f"Stopped after {max_steps} steps before completing the goal."
         return {
             "ok": False,
             "goal": goal,
             "steps_taken": max_steps,
+            "error": msg_limit,
             "summary": f"Stopped after {max_steps} steps.",
+            "instruction": (
+                "The goal is NOT complete — do NOT claim it succeeded or blindly click stale tags. "
+                "Report honestly what step was reached and ask whether to continue."
+            ),
             "active_window": _active_window_title(),
             "history": history[-4:],
         }, last_img
@@ -6346,33 +7158,64 @@ def _normalize_early_text(raw: str) -> str:
     return text
 
 
-def _local_instant_command(fragments: list[str]) -> tuple[str, dict, str] | None:
+def _local_instant_command(fragments: list[str], include_open: bool = False) -> tuple[str, dict, str] | None:
     """Match unambiguous, non-destructive commands for zero-LLM local execution."""
     text = _normalize_early_text(" ".join(fragments))
     m = _re.match(
         r"^(?:(?:hey )?jarvis,? )?(?:(?:can|could|would) you )?(?:please )?"
         r"(volume up|increase volume|raise volume|turn up volume|louder|"
         r"volume down|decrease volume|lower volume|turn down volume|quieter|"
-        r"go back|previous page|"
-        r"reopen tab|reopen previous tab|reopen closed tab|"
+        r"mute|mute volume|unmute|unmute volume|"
+        r"go back|previous page|refresh|refresh page|reload|reload page|"
+        r"new tab|reopen tab|reopen previous tab|reopen closed tab|"
         r"scroll down|scroll up)[.!?]?$",
         text,
     )
-    if not m:
-        return None
-    phrase = m.group(1)
-    if phrase in ("volume up", "increase volume", "raise volume", "turn up volume", "louder"):
-        return "press_hotkey", {"keys": ["volumeup"], "repeat": 5}, "vol_up"
-    if phrase in ("volume down", "decrease volume", "lower volume", "turn down volume", "quieter"):
-        return "press_hotkey", {"keys": ["volumedown"], "repeat": 5}, "vol_down"
-    if phrase in ("go back", "previous page"):
-        return "press_hotkey", {"keys": ["alt", "left"]}, "go_back"
-    if phrase in ("reopen tab", "reopen previous tab", "reopen closed tab"):
-        return "press_hotkey", {"keys": ["ctrl", "shift", "t"]}, "reopen_tab"
-    if phrase == "scroll down":
-        return "scroll_screen", {"direction": "vertical", "amount": -240}, "scroll_down"
-    if phrase == "scroll up":
-        return "scroll_screen", {"direction": "vertical", "amount": 240}, "scroll_up"
+    if m:
+        phrase = m.group(1)
+        if phrase in ("volume up", "increase volume", "raise volume", "turn up volume", "louder"):
+            return "press_hotkey", {"keys": ["volumeup"], "repeat": 5}, "vol_up"
+        if phrase in ("volume down", "decrease volume", "lower volume", "turn down volume", "quieter"):
+            return "press_hotkey", {"keys": ["volumedown"], "repeat": 5}, "vol_down"
+        if phrase in ("mute", "mute volume", "unmute", "unmute volume"):
+            return "press_hotkey", {"keys": ["volumemute"]}, "vol_mute"
+        if phrase in ("go back", "previous page"):
+            return "press_hotkey", {"keys": ["alt", "left"]}, "go_back"
+        if phrase in ("refresh", "refresh page", "reload", "reload page"):
+            return "press_hotkey", {"keys": ["ctrl", "r"]}, "refresh"
+        if phrase == "new tab":
+            return "press_hotkey", {"keys": ["ctrl", "t"]}, "new_tab"
+        if phrase in ("reopen tab", "reopen previous tab", "reopen closed tab"):
+            return "press_hotkey", {"keys": ["ctrl", "shift", "t"]}, "reopen_tab"
+        if phrase == "scroll down":
+            return "scroll_screen", {"direction": "vertical", "amount": -240}, "scroll_down"
+        if phrase == "scroll up":
+            return "scroll_screen", {"direction": "vertical", "amount": 240}, "scroll_up"
+    if include_open:
+        m_extra = _re.match(
+            r"^(?:(?:hey )?jarvis,? )?(?:(?:can|could|would) you )?(?:please )?"
+            r"(close tab|play|pause|resume|play pause|minimize window|maximize window)[.!?]?$",
+            text,
+        )
+        if m_extra:
+            ph = m_extra.group(1)
+            if ph == "close tab":
+                return "press_hotkey", {"keys": ["ctrl", "w"]}, "close_tab"
+            if ph in ("play", "pause", "resume", "play pause"):
+                return "press_hotkey", {"keys": ["playpause"]}, "play_pause"
+            if ph == "minimize window":
+                return "press_hotkey", {"keys": ["win", "down"]}, "win_min"
+            if ph == "maximize window":
+                return "press_hotkey", {"keys": ["win", "up"]}, "win_max"
+        m_open = _re.match(
+            r"^(?:(?:hey )?jarvis,? )?(?:(?:can|could|would) you )?(?:please )?(?:open|launch|go to) "
+            r"([a-z]+(?: [a-z]+){0,2})[.!?]?$",
+            text,
+        )
+        if m_open:
+            target = m_open.group(1)
+            if target not in _EARLY_SAFE_SHELLS and (target in _APP_PROC_ALIASES or target in _EARLY_SITES):
+                return "open_app", {"name": target}, f"open:{target}"
     return None
 
 
@@ -6383,13 +7226,31 @@ def _instant_action_key(name: str, args: dict) -> str:
             return "vol_up"
         if keys == ("volumedown",):
             return "vol_down"
+        if keys == ("volumemute",):
+            return "vol_mute"
         if keys == ("alt", "left"):
             return "go_back"
+        if keys == ("ctrl", "r"):
+            return "refresh"
+        if keys == ("ctrl", "t"):
+            return "new_tab"
+        if keys == ("ctrl", "w"):
+            return "close_tab"
+        if keys == ("playpause",):
+            return "play_pause"
+        if keys == ("win", "down"):
+            return "win_min"
+        if keys == ("win", "up"):
+            return "win_max"
         if keys == ("ctrl", "shift", "t"):
             return "reopen_tab"
     elif name == "scroll_screen":
         amt = float(args.get("amount") or -120)
         return "scroll_down" if amt < 0 else "scroll_up"
+    elif name == "open_app":
+        raw = _normalize_early_text(str(args.get("name") or ""))
+        if raw in _APP_PROC_ALIASES or raw in _EARLY_SITES:
+            return f"open:{raw}"
     return ""
 
 
@@ -8056,21 +8917,85 @@ def _perform_xy_click(px: int, py: int, button: str = "left", double: bool = Fal
     return res_payload, res_img
 
 
+def _find_chat_header_blob_cached(sw: int, sh: int) -> list[str]:
+    """Single-IPC cached UIA read of the right-pane chat header (reaches past node #455 in WhatsApp 2026)."""
+    seen: list[str] = []
+    fg_hwnd = _uia_fg_hwnd()
+    if _uia_is_hwnd_slow(fg_hwnd):
+        return seen
+    try:
+        win_hdr = pyautogui.getActiveWindow()
+        hdr_min_x = int(win_hdr.left + win_hdr.width * (0.29 if win_hdr.width >= 900 else 0.08)) if win_hdr else int(sw * 0.29)
+        hdr_max_y = int(win_hdr.top + win_hdr.height * 0.14) if win_hdr else int(sh * 0.14)
+        with auto.UIAutomationInitializerInThread():
+            root = _uia_root("active")
+            if not root or not root.Exists(0, 0):
+                return seen
+            doc = _browser_document_root(root)
+            sr = doc if doc is not None else root
+            pool = _uia_find_all_cached(
+                sr,
+                ("ButtonControl", "TextControl", "HyperlinkControl"),
+                budget=0.18,
+                max_scan=900,
+            ) or []
+            for cname, _ctype, cx, cy in pool:
+                if cx >= hdr_min_x and cy <= hdr_max_y:
+                    nm = " ".join(str(cname or "").split())
+                    if nm and nm not in seen:
+                        seen.append(nm)
+    except Exception:
+        pass
+    return seen
+
+
+def _find_chat_sidebar_cached(sw: int, sh: int) -> list[dict]:
+    """Single-IPC cached UIA read of left-sidebar chat rows (fast path before slow UIA walks / OCR)."""
+    fg_hwnd = _uia_fg_hwnd()
+    if _uia_is_hwnd_slow(fg_hwnd):
+        return []
+    out: list[dict] = []
+    try:
+        max_x = int(sw * 0.48)
+        min_y = int(sh * 0.12)
+        with auto.UIAutomationInitializerInThread():
+            root = _uia_root("active")
+            if not root or not root.Exists(0, 0):
+                return []
+            doc = _browser_document_root(root)
+            sr = doc if doc is not None else root
+            pool = _uia_find_all_cached(
+                sr,
+                ("ListItemControl", "DataItemControl", "ButtonControl", "TextControl"),
+                budget=0.22,
+                max_scan=900,
+            ) or []
+            for cname, ctype, cx, cy in pool:
+                if cx <= max_x and cy >= min_y:
+                    nm = (cname or "").strip()
+                    if nm:
+                        out.append({"name": nm, "type": ctype.replace("Control", ""), "cx": cx, "cy": cy})
+    except Exception:
+        return []
+    return out
+
+
 def _verify_chat_header_matches(contact: str, sw: int, sh: int) -> tuple[bool, str]:
     """Verify the active right-pane chat header semantically matches contact (handles spaces, phonetics, synonyms)."""
     if not _compact_name(contact):
         return False, ""
 
+    hdr_prefixes = (
+        "contact info ",
+        "profile details ",
+        "group info ",
+        "view profile ",
+        "open chat info ",
+    )
+
     def _matches_text(blob: str) -> bool:
         if not blob or not blob.strip():
             return False
-        hdr_prefixes = (
-            "contact info ",
-            "profile details ",
-            "group info ",
-            "view profile ",
-            "open chat info ",
-        )
         pieces = [p.strip() for p in str(blob).replace("\n", "|").split("|") if p.strip()]
         for piece in pieces + [blob]:
             cleaned_piece = piece
@@ -8086,6 +9011,16 @@ def _verify_chat_header_matches(contact: str, sw: int, sh: int) -> tuple[bool, s
         return False
 
     seen_hdr: list[str] = []
+    cached_hdr = _find_chat_header_blob_cached(sw, sh)
+    if cached_hdr:
+        cached_blob = " | ".join(cached_hdr)
+        if _matches_text(cached_blob):
+            return True, cached_blob[:160]
+        # Definitive mismatch (e.g. 'Contact info Mummy' open while looking for 'Sai Teja') — skip slow walk & OCR!
+        if any(s.lower().startswith(hdr_prefixes) for s in cached_hdr):
+            return False, cached_blob[:160]
+        seen_hdr.extend(cached_hdr)
+
     fg_hwnd = _uia_fg_hwnd()
     if not _uia_is_hwnd_slow(fg_hwnd):
         try:
@@ -8134,13 +9069,8 @@ def _verify_chat_header_matches(contact: str, sw: int, sh: int) -> tuple[bool, s
 
 def _pick_unique_chat_candidate(contact: str, sw: int, sh: int) -> tuple[dict | None, list[dict]]:
     """Find a unique clickable chat row in the left sidebar using semantic/phonetic/compact matching."""
-    pool: list[dict] = []
     fg_hwnd = _uia_fg_hwnd()
-    if not _uia_is_hwnd_slow(fg_hwnd):
-        try:
-            pool = _find_ui_elements_by_name(contact, scope="active") or []
-        except Exception:
-            pool = []
+    pool: list[dict] = _find_chat_sidebar_cached(sw, sh)
 
     def _score_pool(items: list[dict]) -> list[tuple[float, dict]]:
         scored_out: list[tuple[float, dict]] = []
@@ -8155,9 +9085,13 @@ def _pick_unique_chat_candidate(contact: str, sw: int, sh: int) -> tuple[dict | 
                 continue
             if any(skip in nm_low for skip in ("search or start", "search messages", "ask meta ai", "type a message")):
                 continue
-            # Score against the first line (contact name) first, then full text.
+            # Score against the first line (and strip WhatsApp unread prefix + timestamp/preview) first, then full text.
             first_line = nm.splitlines()[0].strip()
-            sc = _semantic_name_score(contact, first_line)
+            cleaned_row = _re.sub(r"^\d+\s+unread\s+messages?\s+", "", first_line, flags=_re.I).strip()
+            cleaned_row = _re.split(r"\s+(?:\d{1,2}:\d{2}(?:\s*[ap]m)?|yesterday)\b", cleaned_row, maxsplit=1, flags=_re.I)[0].strip()
+            sc = _semantic_name_score(contact, cleaned_row or first_line)
+            if sc < 0.78 and cleaned_row != first_line:
+                sc = max(sc, _semantic_name_score(contact, first_line))
             if sc < 0.78 and first_line != nm:
                 sc = _semantic_name_score(contact, nm)
             if sc < 0.78:
@@ -8171,6 +9105,16 @@ def _pick_unique_chat_candidate(contact: str, sw: int, sh: int) -> tuple[dict | 
 
     scored = _score_pool(pool)
     best_so_far = max((sc for sc, _ in scored), default=0.0)
+    if best_so_far < 0.94 and not _uia_is_hwnd_slow(fg_hwnd):
+        try:
+            name_pool = _find_ui_elements_by_name(contact, scope="active") or []
+            if name_pool:
+                scored_name = _score_pool(name_pool)
+                if scored_name:
+                    scored = scored + scored_name
+                    best_so_far = max(sc for sc, _ in scored)
+        except Exception:
+            pass
     # Don't settle for a weak preview match (e.g. 'Sare Mummy...' at 0.78) — scan full UIA list & sidebar OCR!
     if best_so_far < 0.94 and not _uia_is_hwnd_slow(fg_hwnd):
         try:
@@ -8264,8 +9208,12 @@ def _send_chat_message_fast(contact: str, message: str, app: str = "whatsapp", s
             "error": f"'{app_name}' window did not appear yet. Wait a moment and retry, or pass browser='chrome' to open the web version.",
             "app_not_ready": True,
         })
-    _activate_window(win)
-    time.sleep(0.20)
+    win_hwnd = int(getattr(win, "_hWnd", 0) or 0)
+    if win_hwnd and win_hwnd == _uia_fg_hwnd():
+        time.sleep(0.02)
+    else:
+        _activate_window(win)
+        time.sleep(0.08)
 
     def _click_and_verify_row(row_obj: dict) -> tuple[bool, str]:
         before_open = _screen_thumb()
@@ -8273,31 +9221,43 @@ def _send_chat_message_fast(contact: str, message: str, app: str = "whatsapp", s
         if before_open is not None:
             deadline = time.monotonic() + 0.85
             while time.monotonic() < deadline:
-                time.sleep(0.06)
+                time.sleep(0.05)
                 cur_t = _screen_thumb()
                 if cur_t is not None and _thumb_changed(before_open, cur_t):
-                    time.sleep(0.18)
+                    time.sleep(0.10)
                     break
         else:
-            time.sleep(0.30)
+            time.sleep(0.20)
         return _verify_chat_header_matches(contact, sw, sh)
 
     # 2. Screen-first: if the target chat is ALREADY open, skip sidebar & search entirely!
+    t_chat0 = time.monotonic()
     hdr_ok, hdr_text = _verify_chat_header_matches(contact, sw, sh)
+    t_hdr1 = time.monotonic()
+    t_pick = t_hdr1
     used_mode = "already_open"
 
     # 3. Screen-first: if NOT open, check if contact row is ALREADY visible in the sidebar (NO search bar!).
     if not hdr_ok:
         vis_row, vis_cands = _pick_unique_chat_candidate(contact, sw, sh)
+        if vis_row is None and not vis_cands:
+            # Cold-loading chat apps (e.g. WhatsApp) briefly render an empty sidebar; wait briefly before searching.
+            wait_rows_dl = time.monotonic() + 2.5
+            while time.monotonic() < wait_rows_dl and not GOAL_CANCEL.is_set() and not APP_EXIT.is_set():
+                time.sleep(0.35)
+                vis_row, vis_cands = _pick_unique_chat_candidate(contact, sw, sh)
+                if vis_row is not None or vis_cands:
+                    break
+        t_pick = time.monotonic()
         if vis_row is not None:
-            print(f"[CHAT] visible_click '{vis_row['name']}' @ ({vis_row['cx']}, {vis_row['cy']})", flush=True)
+            print(f"[CHAT] visible_click '{vis_row['name']}' @ ({vis_row['cx']}, {vis_row['cy']}) (hdr={int((t_hdr1-t_chat0)*1000)}ms pick={int((t_pick-t_hdr1)*1000)}ms)", flush=True)
             hdr_ok, hdr_text = _click_and_verify_row(vis_row)
             if hdr_ok:
                 used_mode = "visible_click"
         else:
             print(f"[CHAT] not uniquely visible (hdr={hdr_text!r}, cands={[c['name'] for c in vis_cands[:3]]}) -> using search", flush=True)
     else:
-        print(f"[CHAT] already_open '{hdr_text}' (skipped sidebar & search)", flush=True)
+        print(f"[CHAT] already_open '{hdr_text}' (hdr={int((t_hdr1-t_chat0)*1000)}ms, skipped sidebar & search)", flush=True)
 
     # 4. ONLY if neither open nor visibly shown on screen, use the chat search bar.
     if not hdr_ok:
@@ -8336,12 +9296,12 @@ def _send_chat_message_fast(contact: str, message: str, app: str = "whatsapp", s
             time.sleep(0.05)
             _type_unicode_text(q_try, interval=0.010)
             if before_search is not None:
-                deadline = time.monotonic() + 1.05
+                deadline = time.monotonic() + 2.2
                 while time.monotonic() < deadline:
                     time.sleep(0.08)
                     cur_t = _screen_thumb()
                     if cur_t is not None and _thumb_changed(before_search, cur_t):
-                        time.sleep(0.20)
+                        time.sleep(0.22)
                         break
             else:
                 time.sleep(0.45)
@@ -8377,10 +9337,14 @@ def _send_chat_message_fast(contact: str, message: str, app: str = "whatsapp", s
             "navigation": used_mode,
         }, None
 
-    # 6. Focus message composer (right pane bottom) and type verbatim.
+    # 6. Focus message composer (right pane bottom) via cached single-IPC lookup first.
     composer_clicked = False
+    cached_comp = _find_chat_composer_cached(int(sw * 0.28), int(sh * 0.72))
+    if cached_comp is not None:
+        pyautogui.click(cached_comp[0], cached_comp[1])
+        composer_clicked = True
     fg_hwnd = _uia_fg_hwnd()
-    if not _uia_is_hwnd_slow(fg_hwnd):
+    if not composer_clicked and not _uia_is_hwnd_slow(fg_hwnd):
         try:
             for e in _collect_ui_elements("active", max_items=90):
                 nm_low = _fold_ascii(e.get("name") or "").lower()
@@ -8398,7 +9362,7 @@ def _send_chat_message_fast(contact: str, message: str, app: str = "whatsapp", s
             pass
     if not composer_clicked:
         pyautogui.click(int(win.left + win.width * 0.60), int(win.top + win.height * 0.91))
-    time.sleep(0.10)
+    time.sleep(0.05)
 
     with _CHAT_SEND_LOCK:
         hdr_ok2, hdr_text2 = _verify_chat_header_matches(contact, sw, sh)
@@ -8578,23 +9542,20 @@ def _share_file_verified(
         except Exception:
             pass
         before_paste = _screen_thumb()
+        before_green = _find_wa_green_send_button(sw, sh)
         paste_res = file_dlg.run_clipboard_action(action="paste", file_query=str(p))
         if not paste_res.get("ok"):
             return {
                 "ok": False,
                 "error": str(paste_res.get("error") or "Failed to paste file into chat."),
             }, None
-        # Wait briefly for attachment preview overlay to appear before sending (longer for videos).
-        preview_wait = 3.5 if p.suffix.lower() in file_index.VIDEO_EXTS else 1.8
-        preview_ready = False
-        deadline = time.monotonic() + preview_wait
-        while time.monotonic() < deadline:
-            time.sleep(0.12)
-            after_t = _screen_thumb()
-            if before_paste is not None and after_t is not None and _thumb_changed(before_paste, after_t):
-                preview_ready = True
-                time.sleep(0.25)
-                break
+        preview_ready, _ = _wait_for_chat_attachment_preview(
+            sw,
+            sh,
+            before_paste=before_paste,
+            before_green=before_green,
+            is_video=p.suffix.lower() in file_index.VIDEO_EXTS,
+        )
         if send and not preview_ready:
             return _verify_after_action(
                 {
@@ -8606,6 +9567,8 @@ def _share_file_verified(
                 },
                 delay=0.18,
             )
+        verify_before_t = before_paste
+        send_mode = "preview_only"
         if send:
             hdr_ok2, hdr_text2 = _verify_chat_header_matches(contact_clean, sw, sh)
             if not hdr_ok2:
@@ -8614,10 +9577,29 @@ def _share_file_verified(
                     "header_mismatch": True,
                     "error": f"Refused to press Send: chat switched away from '{contact_clean}' (seen: '{hdr_text2}').",
                 }, None
-            if caption.strip():
-                _type_unicode_text(caption.strip(), interval=min(0.012, 2.0 / max(1, len(caption.strip()))))
-                time.sleep(0.08)
-            pyautogui.press("enter")
+            sent_ok, send_mode, verify_before_t = _submit_chat_attachment_preview(
+                sw,
+                sh,
+                before_green=before_green,
+                caption=caption,
+            )
+            if not sent_ok:
+                return _verify_after_action(
+                    {
+                        "ok": False,
+                        "shared": False,
+                        "preview_still_open": True,
+                        "file": str(p),
+                        "name": p.name,
+                        "contact": contact_clean,
+                        "app": chat_res.get("app") or app,
+                        "header_verified": hdr_text,
+                        "via": "cf_hdrop_share",
+                        "error": f"File '{p.name}' is attached in the preview modal, but Send/Enter did not close it.",
+                    },
+                    delay=0.15,
+                    before_thumb=verify_before_t,
+                )
 
     return _verify_after_action(
         {
@@ -8629,10 +9611,11 @@ def _share_file_verified(
             "contact": contact_clean,
             "app": chat_res.get("app") or app,
             "header_verified": hdr_text,
+            "send_via": send_mode,
             "via": "cf_hdrop_share",
         },
-        delay=0.30,
-        before_thumb=before_paste,
+        delay=0.25,
+        before_thumb=verify_before_t,
     )
 
 
@@ -9260,9 +10243,27 @@ def _is_jarvis_overlay_hwnd(hwnd: int) -> bool:
         root_h = u32.GetAncestor(hwnd, 3) or hwnd
         buf = ctypes.create_unicode_buffer(128)
         u32.GetWindowTextW(root_h, buf, 128)
-        return buf.value.strip().lower() in ("jarvis", "jarviscaption")
+        return buf.value.strip().lower() in ("jarvis", "jarviscaption", "jarvisactionring", "jarvis input")
     except Exception:
         return False
+
+
+def _hwnd_label(hwnd: int) -> str:
+    if not hwnd:
+        return "unknown"
+    try:
+        u32 = ctypes.windll.user32
+        root_h = u32.GetAncestor(hwnd, 3) or hwnd
+        buf = ctypes.create_unicode_buffer(160)
+        u32.GetWindowTextW(root_h, buf, 160)
+        title = buf.value.strip()
+        if title:
+            return title[:80]
+        cls = ctypes.create_unicode_buffer(96)
+        u32.GetClassNameW(root_h, cls, 96)
+        return cls.value.strip()[:60] or f"hwnd:{root_h}"
+    except Exception:
+        return f"hwnd:{hwnd}"
 
 
 def _check_point(x, y, label="", taskbar=False):
@@ -9277,8 +10278,11 @@ def _check_point(x, y, label="", taskbar=False):
         hit = user.WindowFromPoint(ctypes.wintypes.POINT(int(x), int(y)))
         if not hit:
             return "No window at target."
-        if not taskbar and expected and user.GetAncestor(hit, 3) != user.GetAncestor(expected, 3) and not _is_jarvis_overlay_hwnd(hit):
-            return "Another window covers the target."
+        if not taskbar and expected and not _is_jarvis_overlay_hwnd(expected) and user.GetAncestor(hit, 3) != user.GetAncestor(expected, 3) and not _is_jarvis_overlay_hwnd(hit):
+            cover = _hwnd_label(hit)
+            exp_lbl = _hwnd_label(expected)
+            print(f"[CHECK_POINT] blocked ({int(x)},{int(y)}): expected={exp_lbl!r} covered_by={cover!r}", flush=True)
+            return f"Another window covers the target ('{cover}')."
         with auto.UIAutomationInitializerInThread():
             ctrl = auto.ControlFromPoint(int(x), int(y))
             for _lvl in range(4):
@@ -9432,24 +10436,40 @@ def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
         return cdp.snapshot(int(args.get("max_items") or 60)), None
     if name == "cdp_click":
         res = cdp.click(args.get("target") or "", int(args.get("index") or 1))
-        if res.get("ok") and "dom_items" not in res:
+        if res.get("ok") and "dom_items" not in res and "items" not in res:
             time.sleep(0.06)
-            snap = cdp.snapshot(max_items=40)
+            snap = cdp.snapshot(max_items=60)
             if snap.get("ok"):
-                res["dom_items"] = snap.get("items", [])[:35]
+                res["dom_items"] = snap.get("items", [])[:50]
+                res["items"] = snap.get("items", [])[:60]
+                res["file_inputs"] = snap.get("file_inputs", [])[:12]
+                res["text_excerpt"] = snap.get("text_excerpt", "")
+                res["scroll"] = snap.get("scroll", {})
                 res["url"] = snap.get("url", res.get("url", ""))
                 res["title"] = snap.get("title", res.get("title", ""))
+                res["ready_state"] = snap.get("ready_state", "")
+                res["has_canvas"] = bool(snap.get("has_canvas"))
+                res["is_loading"] = bool(snap.get("is_loading"))
+                res["needs_vision"] = bool(snap.get("needs_vision"))
         return res, None
     if name == "cdp_type":
         press_enter = bool(args.get("press_enter", False))
         res = cdp.type_text(str(args.get("text") or ""), str(args.get("target") or ""), press_enter)
-        if res.get("ok") and press_enter:
+        if res.get("ok") and press_enter and "dom_items" not in res and "items" not in res:
             time.sleep(0.10)
-            snap = cdp.snapshot(max_items=40)
+            snap = cdp.snapshot(max_items=60)
             if snap.get("ok"):
-                res["dom_items"] = snap.get("items", [])[:35]
+                res["dom_items"] = snap.get("items", [])[:50]
+                res["items"] = snap.get("items", [])[:60]
+                res["file_inputs"] = snap.get("file_inputs", [])[:12]
+                res["text_excerpt"] = snap.get("text_excerpt", "")
+                res["scroll"] = snap.get("scroll", {})
                 res["url"] = snap.get("url", "")
                 res["title"] = snap.get("title", "")
+                res["ready_state"] = snap.get("ready_state", "")
+                res["has_canvas"] = bool(snap.get("has_canvas"))
+                res["is_loading"] = bool(snap.get("is_loading"))
+                res["needs_vision"] = bool(snap.get("needs_vision"))
         return res, None
     if name == "cdp_select":
         return cdp.select_option(args.get("target") or "", str(args.get("option_text") or "")), None
@@ -9585,7 +10605,8 @@ def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
         if name in nav.SENSITIVE and expected and (expected != _uia_fg_hwnd() or GOAL_CANCEL.is_set() or APP_EXIT.is_set()):
             return {"ok": False, "error": "Goal cancelled or window changed."}, None
         previous = getattr(nav.LOCAL, "target", None)
-        nav.LOCAL.target = expected or _uia_fg_hwnd()
+        raw_target = expected or _uia_fg_hwnd()
+        nav.LOCAL.target = None if (not expected and _is_jarvis_overlay_hwnd(raw_target)) else raw_target
         if name not in ("execute_goal", "see_screen", "list_ui_elements", "list_open_windows"):
             nav.PREP.invalidate()
         try:
@@ -9758,7 +10779,9 @@ def _dispatch_tool(name, args):
         goal = str(args.get("goal") or "").strip()
         if not goal:
             return {"ok": False, "error": "Goal description is required."}, None
-        return execute_goal_loop(goal, max_steps=int(args.get("max_steps") or 12))
+        raw_ms = args.get("max_steps")
+        ms_val = None if raw_ms in (None, "") else int(raw_ms)
+        return execute_goal_loop(goal, max_steps=ms_val)
     if name == "manage_tabs":
         return _run_manage_tabs(args)
     if name == "list_ui_elements":
@@ -11888,7 +12911,10 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
     threading.Thread(target=_get_start_apps, daemon=True).start()
     keys = load_gemini_keys()
     print(f"[KEYS] Loaded {len(keys)} Gemini/Google API key(s) for rotation.", flush=True)
-    print(f"[MODELS] live={model} | planner={' -> '.join(_get_planner_models())} | fast={' -> '.join(_get_fast_models())}", flush=True)
+    dec_lbl = " -> ".join(decisions.get_decision_models()) if decisions.is_enabled() else "off"
+    can_lbl = " -> ".join(_get_canvas_models()) or "none"
+    print(f"[MODELS] live={model} | decision={dec_lbl} | canvas={can_lbl} | planner={' -> '.join(_get_planner_models())} | fast={' -> '.join(_get_fast_models())}", flush=True)
+    threading.Thread(target=prewarm_api_connections, daemon=True).start()
     ws_base = (
         "wss://generativelanguage.googleapis.com/ws/"
         "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -12524,7 +13550,10 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     continue
                                 print(f"[TOOL] {name}({args})", flush=True)
                                 if name == "execute_goal":
-                                    tool_timeout = 120.0
+                                    try:
+                                        tool_timeout = max(30.0, min(1800.0, float(os.getenv("DESKTOP_GOAL_TIMEOUT", "300").strip() or "300")))
+                                    except ValueError:
+                                        tool_timeout = 300.0
                                 elif name == "send_chat_message":
                                     tool_timeout = 20.0
                                 elif name == "wait_for_screen":
@@ -12627,8 +13656,15 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     if name in ("click_ui_element", "click_tag", "click_screen", "manage_tabs", "open_app", "close_window", "focus_window", "press_hotkey", "execute_goal", "send_chat_message", "upload_file", "cdp_open", "cdp_navigate", "cdp_click", "cdp_type", "cdp_select", "cdp_scroll") or res.get("screen_changed"):
                                         batch_ui_mutated = True
                                         ui_mutation_seq += 1
-                                        if live_screen and name in ("upload_file", "cdp_open", "cdp_navigate", "cdp_click", "cdp_type", "cdp_select", "cdp_scroll"):
+                                        if live_screen:
                                             frame_request.set()
+                                if isinstance(res, dict) and not GOAL_ACTIVE.is_set():
+                                    if name == "open_app" and res.get("ok") and (res.get("still_opening") or res.get("ui_ready") is False):
+                                        _schedule_load_resume(f"opened {args.get('name')}", turn_user_text, str(res.get("window") or ""), min_wait=1.0)
+                                    elif name == "send_chat_message" and res.get("not_found"):
+                                        _schedule_load_resume(f"waiting for {args.get('app') or 'chat'} to finish loading", turn_user_text, str(args.get("app") or ""), min_wait=1.2)
+                                    elif name == "wait_for_screen" and res.get("ok") and res.get("settled"):
+                                        _schedule_load_resume("wait_for_screen settled", turn_user_text, str(res.get("active_window") or ""), min_wait=0.35)
                                 if isinstance(res, dict) and name not in _READ_ONLY_TOOLS and name not in ("stop_watching",):
                                     if res.get("ok") is False or (name in ("click_ui_element", "click_tag", "click_screen") and res.get("type") not in ("Edit", "ComboBox") and res.get("screen_changed") is False):
                                         batch_stop_reason = (
@@ -12915,40 +13951,63 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                         return
 
                 async def stream_screen():
-                    # High-res (1280px q=72) change-gated live streaming with adaptive Skydive-style FPS.
+                    # Sharper live streaming (default 1600px q=78) with localized-change detection and adaptive FPS.
+                    try:
+                        live_max_dim = max(960, min(2200, int(os.getenv("DESKTOP_LIVE_MAX_DIM", "1600").strip() or "1600")))
+                    except ValueError:
+                        live_max_dim = 1600
+                    try:
+                        live_quality = max(55, min(90, int(os.getenv("DESKTOP_LIVE_QUALITY", "78").strip() or "78")))
+                    except ValueError:
+                        live_quality = 78
                     deadline = 0.0
                     last_sent = float("-inf")
                     last_stream_thumb = None
                     last_motion_ts = 0.0
+                    pending_force = False
 
                     def _grab_if_changed(prev_t, force_send: bool):
                         if capture_screen_jpeg_b64 is not _REAL_CAPTURE_FN:
-                            return capture_screen_jpeg_b64(1280, 72), prev_t, 0.0
+                            return capture_screen_jpeg_b64(live_max_dim, live_quality), prev_t, 0.0
                         raw_img = ImageGrab.grab()
                         thumb_arr = np.asarray(raw_img.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.float32)
-                        diff = float(np.mean(np.abs(thumb_arr - prev_t))) if prev_t is not None else 999.0
-                        if prev_t is not None and not force_send and diff < 1.0:
+                        if prev_t is not None:
+                            abs_diff = np.abs(thumb_arr - prev_t)
+                            diff = float(np.mean(abs_diff))
+                            p98 = float(np.percentile(abs_diff, 98))
+                        else:
+                            diff = 999.0
+                            p98 = 255.0
+                        if prev_t is not None and not force_send and diff < 0.4 and p98 < 8.0:
                             return None, thumb_arr, diff
-                        raw_img.thumbnail((1280, 1280), Image.Resampling.BILINEAR)
+                        raw_img.thumbnail((live_max_dim, live_max_dim), Image.Resampling.BILINEAR)
                         buf_s = io.BytesIO()
-                        raw_img.convert("RGB").save(buf_s, format="JPEG", quality=72)
+                        raw_img.convert("RGB").save(buf_s, format="JPEG", quality=live_quality)
                         return base64.b64encode(buf_s.getvalue()).decode("ascii"), thumb_arr, diff
 
                     while not APP_EXIT.is_set():
-                        force_send = False
+                        force_send = pending_force
                         delay = deadline - time.monotonic()
-                        if delay > 0:
+                        if delay > 0 and not pending_force:
                             try:
                                 await asyncio.wait_for(frame_request.wait(), timeout=delay)
                             except asyncio.TimeoutError:
                                 pass
                             else:
                                 frame_request.clear()
+                                pending_force = True
                                 force_send = True
-                                if time.monotonic() - last_sent < 0.35:
-                                    continue
+                        elif frame_request.is_set():
+                            frame_request.clear()
+                            pending_force = True
+                            force_send = True
+                        if pending_force:
+                            since_last = time.monotonic() - last_sent
+                            if since_last < 0.35:
+                                await asyncio.sleep(0.35 - since_last)
                         if APP_EXIT.is_set():
                             return
+                        pending_force = False
                         now_s = time.monotonic()
                         base_fps = max(0.2, min(2.5, get_live_fps()))
                         is_active = GOAL_ACTIVE.is_set() or (now_s - _LAST_ACTIVITY_TS) < 6.0 or (now_s - last_motion_ts) < 4.0
@@ -12973,6 +14032,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 return
                             if epoch != result_epoch:
                                 deadline = 0.0
+                                pending_force = force_send
                                 continue
                             upload = time.monotonic()
                             if not await send_video(image):
@@ -13025,6 +14085,20 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     }))
                                     if not ok:
                                         return
+                            if not tool_lock.locked():
+                                wake_prompt = _pop_ready_load_resume()
+                                if wake_prompt:
+                                    if live_screen:
+                                        frame_request.set()
+                                        await asyncio.sleep(0.18)
+                                    ok = await ws_send(json.dumps({
+                                        "clientContent": {
+                                            "turns": [{"role": "user", "parts": [{"text": wake_prompt}]}],
+                                            "turnComplete": True,
+                                        }
+                                    }))
+                                    if not ok:
+                                        return
                             for notice in _drain_watch_notices():
                                 if on_reply is not None:
                                     on_reply(notice, True)
@@ -13045,6 +14119,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     continue
                                 _report_screen_activity()
                                 print(f"[YOU]   {clean_t} (typed)", flush=True)
+                                _clear_load_resume()
                                 _record_session_line("YOU", clean_t)
                                 player.clear()
                                 early_stop.set()
@@ -13083,6 +14158,35 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     cancel_watch_chat(f"Typed '{clean_t}'")
                                 elif GOAL_ACTIVE.is_set() and not _is_cancel_utterance(clean_t):
                                     steer_active_goal(clean_t)
+                                elif not GOAL_ACTIVE.is_set() and not tool_lock.locked():
+                                    typed_inst = _local_instant_command([clean_t], include_open=True)
+                                    if typed_inst is not None:
+                                        t_name, t_args, action_key = typed_inst
+                                        local_instant_done[action_key] = time.monotonic()
+                                        print(f"[LOCAL] typed instant -> {action_key}", flush=True)
+                                        async def _run_typed_local(tn=t_name, ta=t_args, ak=action_key):
+                                            nonlocal ui_mutation_seq, result_epoch
+                                            async with tool_lock:
+                                                if GOAL_ACTIVE.is_set():
+                                                    return
+                                                try:
+                                                    r_loc, _ = await asyncio.to_thread(run_tool, tn, ta)
+                                                    if isinstance(r_loc, dict) and r_loc.get("ok"):
+                                                        local_instant_done[ak] = time.monotonic()
+                                                        ui_mutation_seq += 1
+                                                        result_epoch += 1
+                                                        if live_screen:
+                                                            frame_request.set()
+                                                    else:
+                                                        local_instant_done.pop(ak, None)
+                                                except Exception as exc:
+                                                    local_instant_done.pop(ak, None)
+                                                    print(f"[LOCAL] {tn} error: {exc}", flush=True)
+                                        tt = asyncio.create_task(_run_typed_local())
+                                        tool_tasks.add(tt)
+                                        tt.add_done_callback(tool_tasks.discard)
+                                if live_screen:
+                                    frame_request.set()
                                 ok = await ws_send(json.dumps({
                                     "clientContent": {
                                         "turns": [{"role": "user", "parts": [{"text": clean_t}]}],

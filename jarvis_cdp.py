@@ -31,6 +31,31 @@ SITE_SEARCH_URLS = {
     "swiggy": "https://www.swiggy.com/search?query={q}",
     "zomato": "https://www.zomato.com/search?q={q}",
     "blinkit": "https://blinkit.com/s/?q={q}",
+    "reddit": "https://www.reddit.com/search/?q={q}",
+    "stackoverflow": "https://stackoverflow.com/search?q={q}",
+    "wikipedia": "https://en.wikipedia.org/w/index.php?search={q}",
+    "imdb": "https://www.imdb.com/find/?q={q}",
+    "myntra": "https://www.myntra.com/{q}",
+    "maps": "https://www.google.com/maps/search/{q}",
+}
+
+SITE_HOME_URLS = {
+    "bookmyshow": "https://in.bookmyshow.com",
+    "bms": "https://in.bookmyshow.com",
+    "azure": "https://portal.azure.com",
+    "gmail": "https://mail.google.com",
+    "mail": "https://mail.google.com",
+    "linkedin": "https://www.linkedin.com",
+    "netflix": "https://www.netflix.com",
+    "prime": "https://www.primevideo.com",
+    "primevideo": "https://www.primevideo.com",
+    "hotstar": "https://www.hotstar.com",
+    "jiohotstar": "https://www.hotstar.com",
+    "chatgpt": "https://chatgpt.com",
+    "claude": "https://claude.ai",
+    "whatsapp": "https://web.whatsapp.com",
+    "x": "https://x.com",
+    "twitter": "https://x.com",
 }
 
 _HTTP = requests.Session()
@@ -290,27 +315,126 @@ def search(site: str, query: str, port: int = DEFAULT_PORT) -> dict:
     url = site_search_url(site, query)
     if url:
         return navigate(url, port=port)
+    key = " ".join((site or "").strip().lower().split())
+    home_url = SITE_HOME_URLS.get(key)
+    if home_url and not is_connected(port, timeout=0.25):
+        return navigate(home_url, port=port)
     if not is_connected(port, timeout=0.25):
         return {"ok": False, "error": f"Unsupported direct search site {site!r} and CDP Chrome not running."}
     # Fallback on SPAs like Azure Portal: focus the search box and submit query via CDP.
+    if home_url and key not in (page_url := str(snapshot(max_items=5, port=port).get("url") or "").lower()):
+        return navigate(home_url, port=port)
     return type_text(query, target="search", press_enter=True, port=port)
 
 
 _SNAPSHOT_JS = """((maxItems) => {
-  const els = document.querySelectorAll(
+  const isVis = (e) => {
+    if (!e || e.nodeType !== 1) return false;
+    const r = e.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) return false;
+    const st = window.getComputedStyle(e);
+    return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity) >= 0.05;
+  };
+  const findTopModal = () => {
+    const scoreOf = (e) => {
+      let z = 0;
+      for (let p = e; p && p.nodeType === 1; p = p.parentElement) {
+        const st = window.getComputedStyle(p);
+        if (st.zIndex !== 'auto') {
+          const n = parseInt(st.zIndex, 10);
+          if (!Number.isNaN(n) && n > z) z = n;
+        }
+      }
+      return z;
+    };
+    const sem = Array.from(document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).filter((e) => {
+      if (!isVis(e)) return false;
+      const r = e.getBoundingClientRect();
+      return r.width >= 180 && r.height >= 90 && !(r.width > window.innerWidth * 0.96 && r.height > window.innerHeight * 0.96)
+        && !!e.querySelector('button,a[href],[role="button"],input,select,[role="tab"],[tabindex]');
+    });
+    if (sem.length) { sem.sort((a, b) => scoreOf(b) - scoreOf(a)); return sem[0]; }
+    const center = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2));
+    if (center) {
+      const chain = [];
+      let fixedOverlay = false;
+      for (let p = center; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+        chain.push(p);
+        const st = window.getComputedStyle(p);
+        if (st.position === 'fixed' || st.position === 'sticky') {
+          const zi = st.zIndex === 'auto' ? 0 : (parseInt(st.zIndex, 10) || 0);
+          if (zi >= 10 || st.position === 'fixed') fixedOverlay = true;
+        }
+      }
+      if (fixedOverlay) {
+        for (const p of chain) {
+          const r = p.getBoundingClientRect();
+          const st = window.getComputedStyle(p);
+          const hasSurface = st.backgroundColor && st.backgroundColor !== 'rgba(0, 0, 0, 0)' && st.backgroundColor !== 'transparent';
+          const isDialogSized = r.width >= 180 && r.height >= 90 && (r.width < window.innerWidth * 0.94 || r.height < window.innerHeight * 0.94);
+          if (hasSurface && isDialogSized) {
+            const ctrlCount = p.querySelectorAll('button,a[href],[role="button"],input,select,[style*="cursor"]').length;
+            const ptrCount = Array.from(p.querySelectorAll('div,span')).slice(0, 60).filter((n) => window.getComputedStyle(n).cursor === 'pointer').length;
+            if (ctrlCount + ptrCount >= 1) return p;
+          }
+        }
+      }
+    }
+    return null;
+  };
+  const isUncovered = (el) => {
+    const r = el.getBoundingClientRect();
+    const cx = Math.max(0, Math.min(window.innerWidth - 1, Math.round(r.left + r.width / 2)));
+    const cy = Math.max(0, Math.min(window.innerHeight - 1, Math.round(r.top + r.height / 2)));
+    const topEl = document.elementFromPoint(cx, cy);
+    return !topEl || el.contains(topEl) || topEl.contains(el);
+  };
+  const sectionLabelFor = (el, root) => {
+    let cur = el;
+    for (let d = 0; d < 4 && cur && cur !== root && cur !== document.body; d++) {
+      let prev = cur.previousElementSibling;
+      for (let s = 0; s < 2 && prev; s++) {
+        const txt = (prev.innerText || '').replace(/\\s+/g, ' ').trim();
+        if (txt && txt.length >= 2 && txt.length <= 36 && !prev.contains(el)) return txt;
+        prev = prev.previousElementSibling;
+      }
+      cur = cur.parentElement;
+    }
+    return '';
+  };
+  document.querySelectorAll('[data-jarvis-id]').forEach((n) => n.removeAttribute('data-jarvis-id'));
+  const topModal = findTopModal();
+  const scopeRoot = topModal || document;
+  const els = Array.from(scopeRoot.querySelectorAll(
     'button,input,textarea,select,[role="button"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"],a[href],[role="link"]'
-  );
+  ));
+  if (topModal) {
+    const seenSet = new Set(els);
+    for (const n of topModal.querySelectorAll('div,span,li,label')) {
+      if (seenSet.has(n) || n.children.length > 2) continue;
+      if (window.getComputedStyle(n).cursor !== 'pointer') continue;
+      const r = n.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12 || r.width > topModal.getBoundingClientRect().width * 0.95 || r.height > 120) continue;
+      const txt = (n.innerText || n.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length > 60) continue;
+      if (Array.from(seenSet).some((k) => k.contains(n) || n.contains(k))) continue;
+      seenSet.add(n);
+      els.push(n);
+    }
+  }
   const items = [];
   let nid = 1;
   let belowFold = 0;
   for (const el of els) {
     const r = el.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) continue;
-    if (r.top > window.innerHeight) { belowFold++; continue; }
+    if (!topModal && r.top > window.innerHeight) { belowFold++; continue; }
     if (items.length >= maxItems) continue;
-    if (r.bottom < 0 || r.right < 0 || r.left > window.innerWidth) continue;
+    if (r.bottom < 0 || r.right < 0 || r.left > window.innerWidth || r.top > window.innerHeight) continue;
     const st = window.getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) continue;
+    if (!topModal && !isUncovered(el)) continue;
     const rawLabel = (
       el.getAttribute('aria-label') || el.getAttribute('placeholder') ||
       el.getAttribute('title') || el.innerText || el.value || ''
@@ -318,22 +442,26 @@ _SNAPSHOT_JS = """((maxItems) => {
     if (!rawLabel && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') continue;
     const card = el.closest('[data-component-type],article,li,[role="listitem"]');
     const isSponsored = !!(
-      /\bsponsored\b|\bpromoted\b/i.test(rawLabel) ||
+      /\\bsponsored\\b|\\bpromoted\\b/i.test(rawLabel) ||
       (card && (
         card.getAttribute('data-component-type') === 'sp-sponsored-result' ||
-        /\bsponsored\b|\bpromoted\b/i.test((card.getAttribute('aria-label') || '')) ||
+        /\\bsponsored\\b|\\bpromoted\\b/i.test((card.getAttribute('aria-label') || '')) ||
         Array.from(card.querySelectorAll('span,a,div')).slice(0, 12).some((n) => /^(sponsored|ad|promoted)$/i.test((n.innerText || '').trim()))
       ))
     );
+    const secCtx = (topModal && rawLabel.length <= 24) ? sectionLabelFor(el, topModal) : '';
+    const fullLabel = (secCtx && !rawLabel.toLowerCase().includes(secCtx.toLowerCase())) ? (secCtx + ' - ' + rawLabel) : rawLabel;
     const entry = {
       id: nid,
       tag: el.tagName.toLowerCase(),
       role: (el.getAttribute('role') || el.type || '').toLowerCase(),
-      label: rawLabel.slice(0, 90),
+      label: fullLabel.slice(0, 90),
       disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
       x: Math.round(r.left + r.width / 2),
       y: Math.round(r.top + r.height / 2),
     };
+    if (secCtx) entry.section = secCtx;
+    if (topModal) entry.in_modal = true;
     if (isSponsored) entry.sponsored = true;
     if (el.tagName === 'SELECT' && el.options) {
       entry.option_count = el.options.length;
@@ -384,10 +512,28 @@ _SNAPSHOT_JS = """((maxItems) => {
   const se = document.scrollingElement || document.documentElement || document.body;
   const sy = Math.round(se ? se.scrollTop : (window.scrollY || 0));
   const maxY = Math.max(0, Math.round((se ? se.scrollHeight : 0) - window.innerHeight));
-  const excerpt = (document.body && document.body.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 450);
+  const excerptSrc = topModal ? (topModal.innerText || '') : (document.body && document.body.innerText || '');
+  const excerpt = excerptSrc.replace(/\\s+/g, ' ').trim().slice(0, 450);
+  const hasCanvas = Array.from((topModal || document).querySelectorAll('canvas')).some((c) => {
+    const r = c.getBoundingClientRect();
+    if (r.width < 150 || r.height < 120) return false;
+    const st = window.getComputedStyle(c);
+    return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity) >= 0.05;
+  });
+  const hasBusy = Array.from((topModal || document).querySelectorAll('[aria-busy="true"],[role="progressbar"]')).some((n) => {
+    const r = n.getBoundingClientRect();
+    if (r.width < 10 || r.height < 4) return false;
+    const st = window.getComputedStyle(n);
+    return st.display !== 'none' && st.visibility !== 'hidden';
+  });
+  const loadingText = /\\b(please wait|loading seats|confirming your seats|fetching|loading\\.\\.\\.)\\b/i.test(excerpt);
+  const readyState = document.readyState || 'complete';
+  const isLoading = readyState !== 'complete' || hasBusy || (loadingText && items.length < 8);
+  const needsVision = hasCanvas || (!topModal && items.length < 3);
   return {
     ok: true, title: document.title || '', url: location.href || '',
     items, file_inputs: fileInputs, text_excerpt: excerpt,
+    ready_state: readyState, has_canvas: hasCanvas, is_loading: isLoading, needs_vision: needsVision, modal_open: !!topModal,
     scroll: {y: sy, max_y: maxY, can_down: sy + 8 < maxY || belowFold > 0, can_up: sy > 8, below_fold: belowFold},
   };
 })"""
@@ -425,26 +571,132 @@ def click(target: str | int, index: int = 1, port: int = DEFAULT_PORT) -> dict:
     js = f"""((target, idx) => {{
       const clean = String(target).trim();
       const numMatch = clean.match(/^#?(\\d+)$/);
+      const isVis = (e) => {{
+        if (!e || e.nodeType !== 1) return false;
+        const r = e.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return false;
+        if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) return false;
+        const st = window.getComputedStyle(e);
+        return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity) >= 0.05;
+      }};
+      const isUncovered = (el) => {{
+        const r = el.getBoundingClientRect();
+        const cx = Math.max(0, Math.min(window.innerWidth - 1, Math.round(r.left + r.width / 2)));
+        const cy = Math.max(0, Math.min(window.innerHeight - 1, Math.round(r.top + r.height / 2)));
+        const topEl = document.elementFromPoint(cx, cy);
+        return !topEl || el.contains(topEl) || topEl.contains(el);
+      }};
+      const findTopModal = () => {{
+        const scoreOf = (e) => {{
+          let z = 0;
+          for (let p = e; p && p.nodeType === 1; p = p.parentElement) {{
+            const st = window.getComputedStyle(p);
+            if (st.zIndex !== 'auto') {{
+              const n = parseInt(st.zIndex, 10);
+              if (!Number.isNaN(n) && n > z) z = n;
+            }}
+          }}
+          return z;
+        }};
+        const sem = Array.from(document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).filter((e) => {{
+          if (!isVis(e)) return false;
+          const r = e.getBoundingClientRect();
+          return r.width >= 180 && r.height >= 90 && !(r.width > window.innerWidth * 0.96 && r.height > window.innerHeight * 0.96);
+        }});
+        if (sem.length) {{ sem.sort((a, b) => scoreOf(b) - scoreOf(a)); return sem[0]; }}
+        const center = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2));
+        if (center) {{
+          const chain = [];
+          let fixedOverlay = false;
+          for (let p = center; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {{
+            chain.push(p);
+            const st = window.getComputedStyle(p);
+            if (st.position === 'fixed' || st.position === 'sticky') {{
+              const zi = st.zIndex === 'auto' ? 0 : (parseInt(st.zIndex, 10) || 0);
+              if (zi >= 10 || st.position === 'fixed') fixedOverlay = true;
+            }}
+          }}
+          if (fixedOverlay) {{
+            for (const p of chain) {{
+              const r = p.getBoundingClientRect();
+              const st = window.getComputedStyle(p);
+              const hasSurface = st.backgroundColor && st.backgroundColor !== 'rgba(0, 0, 0, 0)' && st.backgroundColor !== 'transparent';
+              const isDialogSized = r.width >= 180 && r.height >= 90 && (r.width < window.innerWidth * 0.94 || r.height < window.innerHeight * 0.94);
+              if (hasSurface && isDialogSized) return p;
+            }}
+          }}
+        }}
+        return null;
+      }};
+      const sectionLabelFor = (el, root) => {{
+        let cur = el;
+        for (let d = 0; d < 4 && cur && cur !== root && cur !== document.body; d++) {{
+          let prev = cur.previousElementSibling;
+          for (let s = 0; s < 2 && prev; s++) {{
+            const txt = (prev.innerText || '').replace(/\\s+/g, ' ').trim();
+            if (txt && txt.length >= 2 && txt.length <= 36 && !prev.contains(el)) return txt;
+            prev = prev.previousElementSibling;
+          }}
+          cur = cur.parentElement;
+        }}
+        return '';
+      }};
+      const topModal = findTopModal();
+      const scopeRoot = topModal || document;
       let el = null;
       if (numMatch) {{
-        el = document.querySelector('[data-jarvis-id="' + numMatch[1] + '"]');
+        el = scopeRoot.querySelector('[data-jarvis-id="' + numMatch[1] + '"]') || document.querySelector('[data-jarvis-id="' + numMatch[1] + '"]');
+        if (el && (!isVis(el) || (topModal && !topModal.contains(el) && !isUncovered(el)))) el = null;
       }}
+      const norm = (s) => String(s || '').replace(/[₹$€£,.\\-_:;!?()[\\]{{}}]+/g, ' ').replace(/\\s+/g, ' ').trim().toLowerCase();
+      const getLbl = (e) => (e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.getAttribute('title') || e.innerText || e.value || '').replace(/\\s+/g, ' ').trim();
+      const getSearchLbl = (e) => {{
+        const base = getLbl(e);
+        if (!topModal || base.length > 24) return base;
+        const sec = sectionLabelFor(e, topModal);
+        return sec ? (sec + ' ' + base) : base;
+      }};
       if (!el) {{
         const needle = clean.toLowerCase();
-        const pool = Array.from(document.querySelectorAll(
-          'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"]'
-        ));
-        const hits = pool.filter((e) => {{
-          const r = e.getBoundingClientRect();
-          if (r.width < 4 || r.height < 4) return false;
-          const lbl = (e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.getAttribute('title') || e.innerText || e.value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-          return lbl.includes(needle);
-        }});
-        hits.sort((a, b) => {{
-          const al = (a.getAttribute('aria-label') || a.innerText || '').trim().toLowerCase();
-          const bl = (b.getAttribute('aria-label') || b.innerText || '').trim().toLowerCase();
-          return (al === needle ? -1 : 0) - (bl === needle ? -1 : 0);
-        }});
+        const normNeedle = norm(clean);
+        const tokens = normNeedle.split(' ').filter(Boolean);
+        const matchPool = (selectors, compact) => {{
+          const pool = Array.from(scopeRoot.querySelectorAll(selectors));
+          const hits = pool.filter((e) => {{
+            if (!isVis(e)) return false;
+            if (!topModal && !isUncovered(e)) return false;
+            const r = e.getBoundingClientRect();
+            if (compact) {{
+              if (e.children.length > 3 || r.width > window.innerWidth * 0.85 || r.height > 160) return false;
+            }}
+            const raw = getLbl(e);
+            const searchRaw = getSearchLbl(e);
+            if (!raw) return false;
+            const low = searchRaw.toLowerCase();
+            const nl = norm(searchRaw);
+            const baseNl = norm(raw);
+            if (low.includes(needle) || (normNeedle && (nl.includes(normNeedle) || baseNl.includes(normNeedle)))) return true;
+            if (tokens.length >= 2 && tokens.every((t) => nl.includes(t))) return true;
+            return false;
+          }});
+          hits.sort((a, b) => {{
+            const aUnc = isUncovered(a) ? 0 : 1;
+            const bUnc = isUncovered(b) ? 0 : 1;
+            if (aUnc !== bUnc) return aUnc - bUnc;
+            const al = norm(getLbl(a));
+            const bl = norm(getLbl(b));
+            const aFull = norm(getSearchLbl(a));
+            const bFull = norm(getSearchLbl(b));
+            const aEx = (al === normNeedle || aFull === normNeedle) ? 0 : (al.startsWith(normNeedle) ? 1 : 2);
+            const bEx = (bl === normNeedle || bFull === normNeedle) ? 0 : (bl.startsWith(normNeedle) ? 1 : 2);
+            return aEx !== bEx ? aEx - bEx : al.length - bl.length;
+          }});
+          return hits;
+        }};
+        let hits = matchPool('a[href],button,input,textarea,select,[role="button"],[role="link"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"]', false);
+        if (!hits.length) {{
+          hits = matchPool('div,span,label,p,li,h3,h4', true).filter((e) => window.getComputedStyle(e).cursor === 'pointer' || norm(getLbl(e)) === normNeedle);
+        }}
         el = hits[Math.max(0, (idx || 1) - 1)] || null;
       }}
       if (!el) return {{ok: false, error: 'Element not found: ' + clean}};

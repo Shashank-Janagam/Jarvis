@@ -1003,6 +1003,65 @@ class Overlay:
         pill_left = self.left + cfg["icon_cx"] - SESSION_PILL_W // 2
         return pill_left + 19, self.top + CONTROL_Y - 14, SESSION_PILL_W - 74, 28
 
+    @staticmethod
+    def _is_jarvis_window_hwnd(hwnd: int) -> bool:
+        if not hwnd:
+            return False
+        try:
+            u32 = ct.windll.user32
+            root_h = u32.GetAncestor(hwnd, 3) or hwnd
+            buf = ct.create_unicode_buffer(128)
+            u32.GetWindowTextW(root_h, buf, 128)
+            return buf.value.strip().lower() in ("jarvis", "jarviscaption", "jarvisactionring", "jarvis input")
+        except Exception:
+            return False
+
+    def _top_external_hwnd(self) -> int:
+        try:
+            u32 = ct.windll.user32
+            fg = u32.GetForegroundWindow()
+            if fg and not self._is_jarvis_window_hwnd(fg):
+                return int(fg)
+            cur = fg or getattr(self, "hwnd", 0)
+            GWL_EXSTYLE = -20
+            WS_EX_TOOLWINDOW = 0x00000080
+            for _ in range(64):
+                cur = u32.GetWindow(cur, 2)  # GW_HWNDNEXT
+                if not cur:
+                    break
+                if not u32.IsWindowVisible(cur) or u32.IsIconic(cur):
+                    continue
+                if self._is_jarvis_window_hwnd(cur):
+                    continue
+                ex = u32.GetWindowLongW(cur, GWL_EXSTYLE)
+                if ex & WS_EX_TOOLWINDOW:
+                    continue
+                buf = ct.create_unicode_buffer(160)
+                u32.GetWindowTextW(cur, buf, 160)
+                title = buf.value.strip()
+                if not title or title.lower() in ("program manager", "windows input experience"):
+                    continue
+                return int(cur)
+        except Exception:
+            pass
+        return 0
+
+    def _restore_external_focus(self) -> None:
+        prev = int(getattr(self, "_prev_fg_hwnd", 0) or 0)
+        self._prev_fg_hwnd = 0
+        if not prev:
+            return
+        try:
+            u32 = ct.windll.user32
+            cur_fg = u32.GetForegroundWindow()
+            # Only return focus if Jarvis itself currently holds foreground (never steal from a newly clicked app).
+            if cur_fg and not self._is_jarvis_window_hwnd(cur_fg):
+                return
+            if u32.IsWindow(prev) and u32.IsWindowVisible(prev) and not u32.IsIconic(prev):
+                u32.SetForegroundWindow(prev)
+        except Exception:
+            pass
+
     def _toggle_input_bar(self):
         if self.closing:
             return
@@ -1014,6 +1073,7 @@ class Overlay:
         if bar.is_open():
             bar.close()
         else:
+            self._prev_fg_hwnd = self._top_external_hwnd()
             self.typing_open = True
             self.typing_has_text = False
             self.last_frame = None
@@ -1039,6 +1099,7 @@ class Overlay:
                 self.draw(self.session.state if self.session else "")
             except Exception:
                 pass
+        self._restore_external_focus()
 
     def _on_user_text_submit(self, text: str):
         clean = " ".join(str(text or "").split())
@@ -1052,6 +1113,9 @@ class Overlay:
             dj = sys.modules.get("desktop_jarvis")
             if dj is not None and hasattr(dj, "submit_user_text"):
                 dj.submit_user_text(clean)
+        bar = getattr(self, "_input_bar", None)
+        if bar is not None and bar.is_open():
+            bar.close()
 
     def _open_settings(self):
         if self.closing:

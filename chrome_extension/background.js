@@ -151,6 +151,74 @@ async function waitTabComplete(tabId, timeoutMs = 4000) {
   return await chrome.tabs.get(tabId).catch(() => null);
 }
 
+async function waitDomSettled(tabId, beforeUrl, beforeTitle, timeoutMs = 1400, maxItems = 60) {
+  const start = Date.now();
+  let lastSig = "";
+  let stableHits = 0;
+  let lastSnap = null;
+  let urlChanged = false;
+  while (Date.now() - start < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 140));
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab && tab.status === "loading") {
+        stableHits = 0;
+        continue;
+      }
+    } catch {
+      return lastSnap;
+    }
+    let snap = null;
+    try {
+      snap = await execInTab(tabId, domSnapshot, [maxItems]);
+    } catch {
+      stableHits = 0;
+      continue;
+    }
+    if (!snap || typeof snap !== "object" || !snap.ok) {
+      stableHits = 0;
+      continue;
+    }
+    lastSnap = snap;
+    if ((beforeUrl && snap.url !== beforeUrl) || (beforeTitle && snap.title !== beforeTitle)) {
+      urlChanged = true;
+    }
+    if (snap.ready_state !== "complete" || snap.is_loading) {
+      stableHits = 0;
+      continue;
+    }
+    const sig = `${snap.url}|${snap.title}|${(snap.items || []).length}|${(snap.text_excerpt || "").slice(0, 120)}`;
+    if (sig === lastSig) {
+      stableHits++;
+    } else {
+      lastSig = sig;
+      stableHits = 0;
+    }
+    if (stableHits >= 1 || (urlChanged && Date.now() - start >= 280)) {
+      return snap;
+    }
+  }
+  return lastSnap;
+}
+
+function attachSnapFields(res, snap) {
+  if (!snap || typeof snap !== "object" || !snap.ok) return res;
+  res.dom_items = (snap.items || []).slice(0, 50);
+  res.items = (snap.items || []).slice(0, 60);
+  res.file_inputs = (snap.file_inputs || []).slice(0, 12);
+  res.text_excerpt = snap.text_excerpt || "";
+  res.scroll = snap.scroll || {};
+  res.url = snap.url || res.url || "";
+  res.title = snap.title || res.title || "";
+  res.ready_state = snap.ready_state || "";
+  res.has_canvas = !!snap.has_canvas;
+  res.is_loading = !!snap.is_loading;
+  res.needs_vision = !!snap.needs_vision;
+  res.modal_open = !!snap.modal_open;
+  res.settled = !snap.is_loading && snap.ready_state === "complete";
+  return res;
+}
+
 async function execInTab(tabId, func, args = []) {
   const out = await chrome.scripting.executeScript({
     target: { tabId },
@@ -228,19 +296,20 @@ async function handleCommand(cmd, params) {
   }
 
   if (cmd === "click") {
+    const beforeUrl = tab.url || "";
+    const beforeTitle = tab.title || "";
     const res = await execInTab(tab.id, domClick, [String(params.target || ""), Number(params.index || 1)]);
     if (res?.ok && res.opens_new_tab && isHttpUrl(res.href)) {
       const newTab = await chrome.tabs.create({ url: res.href, active: true });
       await waitTabComplete(newTab.id, 3500);
       res.switched_to_new_tab = true;
       res.url = res.href;
-      const snap = await execInTab(newTab.id, domSnapshot, [40]);
-      if (snap?.ok) {
-        res.dom_items = (snap.items || []).slice(0, 35);
-        res.title = snap.title || "";
-        res.url = snap.url || res.url;
-      }
-      return res;
+      const snap = await waitDomSettled(newTab.id, "", "", 1200, 60);
+      return attachSnapFields(res, snap);
+    }
+    if (res?.ok) {
+      const snap = await waitDomSettled(tab.id, beforeUrl, beforeTitle, 1400, 60);
+      return attachSnapFields(res, snap);
     }
     return res || { ok: false, error: "Click failed." };
   }
@@ -262,15 +331,23 @@ async function handleCommand(cmd, params) {
   }
 
   if (cmd === "type") {
-    return (await execInTab(tab.id, domType, [String(params.target || ""), String(params.text || ""), !!params.press_enter]))
-      || { ok: false, error: "Type failed." };
+    const beforeUrl = tab.url || "";
+    const beforeTitle = tab.title || "";
+    const res = await execInTab(tab.id, domType, [String(params.target || ""), String(params.text || ""), !!params.press_enter]);
+    if (res?.ok && params.press_enter) {
+      const snap = await waitDomSettled(tab.id, beforeUrl, beforeTitle, 1200, 60);
+      return attachSnapFields(res, snap);
+    }
+    return res || { ok: false, error: "Type failed." };
   }
 
   if (cmd === "select") {
+    const beforeUrl = tab.url || "";
+    const beforeTitle = tab.title || "";
     const res = await execInTab(tab.id, domSelect, [String(params.target || ""), String(params.option_text || "")]);
     if (res?.ok) {
-      const snap = await execInTab(tab.id, domSnapshot, [40]);
-      if (snap?.ok) res.dom_items = (snap.items || []).slice(0, 35);
+      const snap = await waitDomSettled(tab.id, beforeUrl, beforeTitle, 900, 60);
+      return attachSnapFields(res, snap);
     }
     return res || { ok: false, error: "Select failed." };
   }
@@ -278,11 +355,8 @@ async function handleCommand(cmd, params) {
   if (cmd === "scroll") {
     const res = await execInTab(tab.id, domScroll, [String(params.direction || "down"), Number(params.amount || 600), String(params.target || "")]);
     if (res?.ok) {
-      const snap = await execInTab(tab.id, domSnapshot, [40]);
-      if (snap?.ok) {
-        res.dom_items = (snap.items || []).slice(0, 35);
-        res.scroll = snap.scroll || {};
-      }
+      const snap = await execInTab(tab.id, domSnapshot, [60]);
+      return attachSnapFields(res, snap);
     }
     return res || { ok: false, error: "Scroll failed." };
   }
@@ -291,20 +365,121 @@ async function handleCommand(cmd, params) {
 }
 
 function domSnapshot(maxItems) {
-  const els = document.querySelectorAll(
-    'button,input,textarea,select,[role="button"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"],a[href],[role="link"]'
-  );
+  const isVis = (e) => {
+    if (!e || e.nodeType !== 1) return false;
+    const r = e.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) return false;
+    const st = window.getComputedStyle(e);
+    return st.visibility !== "hidden" && st.display !== "none" && parseFloat(st.opacity) >= 0.05;
+  };
+  const findTopModal = () => {
+    const scoreOf = (e) => {
+      let z = 0;
+      for (let p = e; p && p.nodeType === 1; p = p.parentElement) {
+        const st = window.getComputedStyle(p);
+        if (st.zIndex !== "auto") {
+          const n = parseInt(st.zIndex, 10);
+          if (!Number.isNaN(n) && n > z) z = n;
+        }
+      }
+      return z;
+    };
+    const isModalBox = (e) => {
+      if (!isVis(e)) return false;
+      const r = e.getBoundingClientRect();
+      if (r.width < 180 || r.height < 90) return false;
+      if (r.width > window.innerWidth * 0.96 && r.height > window.innerHeight * 0.96) return false;
+      return !!e.querySelector('button,a[href],[role="button"],input,select,[role="tab"],[tabindex]');
+    };
+    const sem = Array.from(document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).filter(isModalBox);
+    if (sem.length) {
+      sem.sort((a, b) => scoreOf(b) - scoreOf(a));
+      return sem[0];
+    }
+    // Fallback for custom fixed/portal modals without role="dialog" (e.g. BookMyShow language/format picker).
+    const center = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2));
+    if (center) {
+      const chain = [];
+      let fixedOverlay = false;
+      for (let p = center; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+        chain.push(p);
+        const st = window.getComputedStyle(p);
+        if (st.position === "fixed" || st.position === "sticky") {
+          const zi = st.zIndex === "auto" ? 0 : (parseInt(st.zIndex, 10) || 0);
+          if (zi >= 10 || st.position === "fixed") fixedOverlay = true;
+        }
+      }
+      if (fixedOverlay) {
+        for (const p of chain) {
+          const r = p.getBoundingClientRect();
+          const st = window.getComputedStyle(p);
+          const hasSurface = st.backgroundColor && st.backgroundColor !== "rgba(0, 0, 0, 0)" && st.backgroundColor !== "transparent";
+          const isDialogSized = r.width >= 180 && r.height >= 90 && (r.width < window.innerWidth * 0.94 || r.height < window.innerHeight * 0.94);
+          if (hasSurface && isDialogSized && p.querySelector('button,a[href],[role="button"],input,select,div,span')) {
+            const ctrlCount = p.querySelectorAll('button,a[href],[role="button"],input,select,[style*="cursor"]').length;
+            const ptrCount = Array.from(p.querySelectorAll("div,span")).slice(0, 60).filter((n) => window.getComputedStyle(n).cursor === "pointer").length;
+            if (ctrlCount + ptrCount >= 1) return p;
+          }
+        }
+      }
+    }
+    return null;
+  };
+  const isUncovered = (el) => {
+    const r = el.getBoundingClientRect();
+    const cx = Math.max(0, Math.min(window.innerWidth - 1, Math.round(r.left + r.width / 2)));
+    const cy = Math.max(0, Math.min(window.innerHeight - 1, Math.round(r.top + r.height / 2)));
+    const topEl = document.elementFromPoint(cx, cy);
+    return !topEl || el.contains(topEl) || topEl.contains(el);
+  };
+  const sectionLabelFor = (el, root) => {
+    let cur = el;
+    for (let d = 0; d < 4 && cur && cur !== root && cur !== document.body; d++) {
+      let prev = cur.previousElementSibling;
+      for (let s = 0; s < 2 && prev; s++) {
+        const txt = (prev.innerText || "").replace(/\s+/g, " ").trim();
+        if (txt && txt.length >= 2 && txt.length <= 36 && !prev.contains(el)) {
+          return txt;
+        }
+        prev = prev.previousElementSibling;
+      }
+      cur = cur.parentElement;
+    }
+    return "";
+  };
+  document.querySelectorAll("[data-jarvis-id]").forEach((n) => n.removeAttribute("data-jarvis-id"));
+  const topModal = findTopModal();
+  const scopeRoot = topModal || document;
+  const baseSel = 'button,input,textarea,select,[role="button"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"],a[href],[role="link"]';
+  const els = Array.from(scopeRoot.querySelectorAll(baseSel));
+  if (topModal) {
+    // Also include compact pointer-cursor divs/spans inside modals (e.g. BookMyShow '2D' pills / close icons).
+    const seenSet = new Set(els);
+    for (const n of topModal.querySelectorAll('div,span,li,label')) {
+      if (seenSet.has(n) || n.children.length > 2) continue;
+      if (window.getComputedStyle(n).cursor !== "pointer") continue;
+      const r = n.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12 || r.width > topModal.getBoundingClientRect().width * 0.95 || r.height > 120) continue;
+      const txt = (n.innerText || n.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+      if (!txt || txt.length > 60) continue;
+      if (Array.from(seenSet).some((k) => k.contains(n) || n.contains(k))) continue;
+      seenSet.add(n);
+      els.push(n);
+    }
+  }
   const items = [];
   let nid = 1;
   let belowFold = 0;
   for (const el of els) {
     const r = el.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) continue;
-    if (r.top > window.innerHeight) { belowFold++; continue; }
+    if (!topModal && r.top > window.innerHeight) { belowFold++; continue; }
     if (items.length >= maxItems) continue;
-    if (r.bottom < 0 || r.right < 0 || r.left > window.innerWidth) continue;
+    if (r.bottom < 0 || r.right < 0 || r.left > window.innerWidth || r.top > window.innerHeight) continue;
     const st = window.getComputedStyle(el);
     if (st.visibility === "hidden" || st.display === "none" || parseFloat(st.opacity) < 0.05) continue;
+    if (!topModal && !isUncovered(el)) continue;
     const rawLabel = (
       el.getAttribute("aria-label") || el.getAttribute("placeholder") ||
       el.getAttribute("title") || el.innerText || el.value || ""
@@ -319,15 +494,19 @@ function domSnapshot(maxItems) {
         Array.from(card.querySelectorAll("span,a,div")).slice(0, 12).some((n) => /^(sponsored|ad|promoted)$/i.test((n.innerText || "").trim()))
       ))
     );
+    const secCtx = (topModal && rawLabel.length <= 24) ? sectionLabelFor(el, topModal) : "";
+    const fullLabel = (secCtx && !rawLabel.toLowerCase().includes(secCtx.toLowerCase())) ? `${secCtx} - ${rawLabel}` : rawLabel;
     const entry = {
       id: nid,
       tag: el.tagName.toLowerCase(),
       role: (el.getAttribute("role") || el.type || "").toLowerCase(),
-      label: rawLabel.slice(0, 90),
+      label: fullLabel.slice(0, 90),
       disabled: !!(el.disabled || el.getAttribute("aria-disabled") === "true"),
       x: Math.round(r.left + r.width / 2),
       y: Math.round(r.top + r.height / 2),
     };
+    if (secCtx) entry.section = secCtx;
+    if (topModal) entry.in_modal = true;
     if (isSponsored) entry.sponsored = true;
     if (el.tagName === "SELECT" && el.options) {
       entry.option_count = el.options.length;
@@ -378,7 +557,24 @@ function domSnapshot(maxItems) {
   const se = document.scrollingElement || document.documentElement || document.body;
   const sy = Math.round(se ? se.scrollTop : (window.scrollY || 0));
   const maxY = Math.max(0, Math.round((se ? se.scrollHeight : 0) - window.innerHeight));
-  const excerpt = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 450);
+  const excerptSrc = topModal ? (topModal.innerText || "") : (document.body?.innerText || "");
+  const excerpt = excerptSrc.replace(/\s+/g, " ").trim().slice(0, 450);
+  const hasCanvas = Array.from((topModal || document).querySelectorAll("canvas")).some((c) => {
+    const r = c.getBoundingClientRect();
+    if (r.width < 150 || r.height < 120) return false;
+    const st = window.getComputedStyle(c);
+    return st.display !== "none" && st.visibility !== "hidden" && parseFloat(st.opacity) >= 0.05;
+  });
+  const hasBusy = Array.from((topModal || document).querySelectorAll('[aria-busy="true"],[role="progressbar"]')).some((n) => {
+    const r = n.getBoundingClientRect();
+    if (r.width < 10 || r.height < 4) return false;
+    const st = window.getComputedStyle(n);
+    return st.display !== "none" && st.visibility !== "hidden";
+  });
+  const loadingText = /\b(please wait|loading seats|confirming your seats|fetching|loading\.\.\.)\b/i.test(excerpt);
+  const readyState = document.readyState || "complete";
+  const isLoading = readyState !== "complete" || hasBusy || (loadingText && items.length < 8);
+  const needsVision = hasCanvas || (!topModal && items.length < 3);
   return {
     ok: true,
     title: document.title || "",
@@ -386,6 +582,11 @@ function domSnapshot(maxItems) {
     items,
     file_inputs: fileInputs,
     text_excerpt: excerpt,
+    ready_state: readyState,
+    has_canvas: hasCanvas,
+    is_loading: isLoading,
+    needs_vision: needsVision,
+    modal_open: !!topModal,
     scroll: { y: sy, max_y: maxY, can_down: sy + 8 < maxY || belowFold > 0, can_up: sy > 8, below_fold: belowFold },
   };
 }
@@ -393,26 +594,135 @@ function domSnapshot(maxItems) {
 function domClick(target, idx) {
   const clean = String(target || "").trim();
   const numMatch = clean.match(/^#?(\d+)$/);
+  const isVis = (e) => {
+    if (!e || e.nodeType !== 1) return false;
+    const r = e.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) return false;
+    const st = window.getComputedStyle(e);
+    return st.visibility !== "hidden" && st.display !== "none" && parseFloat(st.opacity) >= 0.05;
+  };
+  const isUncovered = (el) => {
+    const r = el.getBoundingClientRect();
+    const cx = Math.max(0, Math.min(window.innerWidth - 1, Math.round(r.left + r.width / 2)));
+    const cy = Math.max(0, Math.min(window.innerHeight - 1, Math.round(r.top + r.height / 2)));
+    const topEl = document.elementFromPoint(cx, cy);
+    return !topEl || el.contains(topEl) || topEl.contains(el);
+  };
+  const findTopModal = () => {
+    const scoreOf = (e) => {
+      let z = 0;
+      for (let p = e; p && p.nodeType === 1; p = p.parentElement) {
+        const st = window.getComputedStyle(p);
+        if (st.zIndex !== "auto") {
+          const n = parseInt(st.zIndex, 10);
+          if (!Number.isNaN(n) && n > z) z = n;
+        }
+      }
+      return z;
+    };
+    const sem = Array.from(document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).filter((e) => {
+      if (!isVis(e)) return false;
+      const r = e.getBoundingClientRect();
+      return r.width >= 180 && r.height >= 90 && !(r.width > window.innerWidth * 0.96 && r.height > window.innerHeight * 0.96);
+    });
+    if (sem.length) { sem.sort((a, b) => scoreOf(b) - scoreOf(a)); return sem[0]; }
+    const center = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2));
+    if (center) {
+      const chain = [];
+      let fixedOverlay = false;
+      for (let p = center; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+        chain.push(p);
+        const st = window.getComputedStyle(p);
+        if (st.position === "fixed" || st.position === "sticky") {
+          const zi = st.zIndex === "auto" ? 0 : (parseInt(st.zIndex, 10) || 0);
+          if (zi >= 10 || st.position === "fixed") fixedOverlay = true;
+        }
+      }
+      if (fixedOverlay) {
+        for (const p of chain) {
+          const r = p.getBoundingClientRect();
+          const st = window.getComputedStyle(p);
+          const hasSurface = st.backgroundColor && st.backgroundColor !== "rgba(0, 0, 0, 0)" && st.backgroundColor !== "transparent";
+          const isDialogSized = r.width >= 180 && r.height >= 90 && (r.width < window.innerWidth * 0.94 || r.height < window.innerHeight * 0.94);
+          if (hasSurface && isDialogSized) return p;
+        }
+      }
+    }
+    return null;
+  };
+  const sectionLabelFor = (el, root) => {
+    let cur = el;
+    for (let d = 0; d < 4 && cur && cur !== root && cur !== document.body; d++) {
+      let prev = cur.previousElementSibling;
+      for (let s = 0; s < 2 && prev; s++) {
+        const txt = (prev.innerText || "").replace(/\s+/g, " ").trim();
+        if (txt && txt.length >= 2 && txt.length <= 36 && !prev.contains(el)) return txt;
+        prev = prev.previousElementSibling;
+      }
+      cur = cur.parentElement;
+    }
+    return "";
+  };
+  const topModal = findTopModal();
+  const scopeRoot = topModal || document;
   let el = null;
   if (numMatch) {
-    el = document.querySelector(`[data-jarvis-id="${numMatch[1]}"]`);
+    el = scopeRoot.querySelector(`[data-jarvis-id="${numMatch[1]}"]`) || document.querySelector(`[data-jarvis-id="${numMatch[1]}"]`);
+    if (el && (!isVis(el) || (topModal && !topModal.contains(el) && !isUncovered(el)))) el = null;
   }
+  const norm = (s) => String(s || "").replace(/[₹$€£,.\-_:;!?()[\]{}]+/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  const getLbl = (e) => (e.getAttribute("aria-label") || e.getAttribute("placeholder") || e.getAttribute("title") || e.innerText || e.value || "").replace(/\s+/g, " ").trim();
+  const getSearchLbl = (e) => {
+    const base = getLbl(e);
+    if (!topModal || base.length > 24) return base;
+    const sec = sectionLabelFor(e, topModal);
+    return sec ? `${sec} ${base}` : base;
+  };
   if (!el) {
     const needle = clean.toLowerCase();
-    const pool = Array.from(document.querySelectorAll(
-      'button,input,textarea,select,[role="button"],[role="link"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"],a[href]'
-    ));
-    const hits = pool.filter((e) => {
-      const r = e.getBoundingClientRect();
-      if (r.width < 4 || r.height < 4) return false;
-      const lbl = (e.getAttribute("aria-label") || e.getAttribute("placeholder") || e.getAttribute("title") || e.innerText || e.value || "").replace(/\s+/g, " ").trim().toLowerCase();
-      return lbl.includes(needle);
-    });
-    hits.sort((a, b) => {
-      const al = (a.getAttribute("aria-label") || a.innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
-      const bl = (b.getAttribute("aria-label") || b.innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
-      return (al === needle ? -1 : 0) - (bl === needle ? -1 : 0);
-    });
+    const normNeedle = norm(clean);
+    const tokens = normNeedle.split(" ").filter(Boolean);
+    const stPointer = (e) => window.getComputedStyle(e).cursor === "pointer";
+    const matchPool = (selectors, requirePointer = false) => {
+      const pool = Array.from(scopeRoot.querySelectorAll(selectors));
+      const hits = pool.filter((e) => {
+        if (!isVis(e)) return false;
+        if (!topModal && !isUncovered(e)) return false;
+        const r = e.getBoundingClientRect();
+        if (requirePointer) {
+          if (e.children.length > 3 || r.width > window.innerWidth * 0.85 || r.height > 160) return false;
+        }
+        const raw = getLbl(e);
+        const searchRaw = getSearchLbl(e);
+        if (!raw) return false;
+        const low = searchRaw.toLowerCase();
+        const nl = norm(searchRaw);
+        const baseNl = norm(raw);
+        if (low.includes(needle) || (normNeedle && (nl.includes(normNeedle) || baseNl.includes(normNeedle)))) return true;
+        if (tokens.length >= 2 && tokens.every((t) => nl.includes(t))) return true;
+        if (requirePointer && stPointer(e) && (nl === normNeedle || baseNl === normNeedle)) return true;
+        return false;
+      });
+      hits.sort((a, b) => {
+        const aUnc = isUncovered(a) ? 0 : 1;
+        const bUnc = isUncovered(b) ? 0 : 1;
+        if (aUnc !== bUnc) return aUnc - bUnc;
+        const al = norm(getLbl(a));
+        const bl = norm(getLbl(b));
+        const aFull = norm(getSearchLbl(a));
+        const bFull = norm(getSearchLbl(b));
+        const aExact = (al === normNeedle || aFull === normNeedle) ? 0 : (al.startsWith(normNeedle) ? 1 : 2);
+        const bExact = (bl === normNeedle || bFull === normNeedle) ? 0 : (bl.startsWith(normNeedle) ? 1 : 2);
+        if (aExact !== bExact) return aExact - bExact;
+        return al.length - bl.length;
+      });
+      return hits;
+    };
+    let hits = matchPool('button,input,textarea,select,[role="button"],[role="link"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"],a[href]');
+    if (!hits.length) {
+      hits = matchPool('div,span,label,p,li,h3,h4', true).filter((e) => stPointer(e) || norm(getLbl(e)) === normNeedle);
+    }
     el = hits[Math.max(0, (idx || 1) - 1)] || null;
   }
   if (!el) return { ok: false, error: `Element not found: ${clean}` };
