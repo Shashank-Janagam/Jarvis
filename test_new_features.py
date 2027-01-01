@@ -28,6 +28,72 @@ import jarvis_system as sysc
 
 
 class TestFloatingContextMenu(unittest.TestCase):
+    def test_quick_actions_and_status_are_preserved(self):
+        import overlay
+        panel = overlay.Overlay.__new__(overlay.Overlay)
+        panel.closing = False
+        panel.session = None
+        panel._context_menu = mock.Mock()
+        with mock.patch.object(dj, "active_watch_count", return_value=0), \
+                mock.patch.object(rt.SCHEDULER, "list_reminders", return_value={"reminders": [1, 2]}):
+            panel._on_right_click(mock.Mock(x_root=20, y_root=50))
+        call = panel._context_menu.show.call_args
+        items = call.args[2]
+        actions = [i for i in items if not i.get("separator")]
+        self.assertEqual([i["command"] for i in actions], [
+            panel._toggle_input_bar, panel._take_screenshot, panel._stop_active_task,
+            panel._open_clipboard_history, panel._open_reminders, panel._open_notifications,
+            panel._open_settings, panel._open_key_setup, panel._open_about, panel.quit,
+        ])
+        self.assertTrue(actions[2]["disabled"])
+        self.assertEqual(actions[4]["badge"], "2")
+        self.assertEqual(call.kwargs["badge_text"], "Idle")
+        for scale in (1, 1.25, 1.5, 2):
+            w, h, _ = menu._compute_layout(items, scale)
+            self.assertLess(w, 270 * scale)
+            self.assertLess(h, 440 * scale)
+
+    def test_navigation_skips_unavailable_commands_and_reuses_render(self):
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        popup = menu.FloatingContextMenu(root)
+        self.addCleanup(popup.close)
+        invoked = []
+        items = [
+            {"label": "Type a command", "icon": "keyboard", "command": lambda: invoked.append("type")},
+            {"label": "Stop task", "icon": "stop", "disabled": True},
+            {"separator": True},
+            {"label": "Settings", "icon": "settings", "command": lambda: invoked.append("settings")},
+        ]
+        with mock.patch.object(menu.jarvis_caption, "work_area_at", return_value=(0, 0, 1100, 700)), \
+                mock.patch.object(menu, "render_context_menu", wraps=menu.render_context_menu) as render:
+            popup.show(1099, 699, items)
+            self.assertLessEqual(popup._top + popup._h, 700)
+            self.assertLessEqual(popup._left + popup._w, 1100)
+            popup._navigate(1)
+            self.assertEqual(popup._hover, 0)
+            popup._navigate(1)
+            self.assertEqual(popup._hover, 3)
+            popup._navigate(1)
+            self.assertEqual(popup._hover, 0)
+            popup._navigate(-1)
+            self.assertEqual(popup._hover, 3)
+            render.assert_called_once()
+            for i in (1, 2):
+                y0, y1, _ = popup._rows[i]
+                self.assertEqual(popup._hit_row(popup._w // 2, (y0+y1)//2), -1)
+            popup._invoke(popup._hover)
+            root.update()
+            self.assertFalse(popup.is_open())
+            self.assertEqual(invoked, ["settings"])
+            popup.show(20, 30, items)
+            y0, y1, _ = popup._rows[0]
+            popup._on_click(mock.Mock(x=popup._w//2, y=(y0+y1)//2))
+            root.update()
+            self.assertEqual(invoked, ["settings", "type"])
+
     def test_render_context_menu_alpha_and_hover(self):
         items = [
             {"label": "Settings & Memory...", "icon": "settings"},

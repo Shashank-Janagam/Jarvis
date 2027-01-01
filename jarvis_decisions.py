@@ -465,3 +465,141 @@ def verify_visual_condition_fast(
     if prob <= (1.0 - min_confidence):
         return False, f"{model_used}: not matched ({prob:.0%})"
     return None
+
+
+_UNSAFE_POPUP_BTN_RE = re.compile(
+    r"\b(?:ok|okay|accept|allow|yes|agree|confirm|submit|continue|proceed|buy|pay|purchase|"
+    r"order|checkout|delete|remove|uninstall|install|update|upgrade|restart|reboot|shutdown|"
+    r"grant|enable|disable|sign\s*in|log\s*in|authorize|verify|trust|allow\s+all|send|share|format)\b",
+    re.I,
+)
+_SAFE_POPUP_BTN_RE = re.compile(
+    r"\b(?:dismiss|close|skip|later|not\s+now|no\s+thanks|no,?\s*thanks|maybe\s+later|"
+    r"got\s+it|remind\s+me|decline|reject|essential\s+only|necessary\s+only|ignore|cancel|no,?\s*i['’]?m\s+fine)\b",
+    re.I,
+)
+
+
+def is_safe_popup_dismiss_button(label: str) -> bool:
+    """Hard local firewall: only clearly harmless dismiss/decline labels may ever be triaged for auto-click."""
+    clean = " ".join(str(label or "").strip().split()).rstrip(".!")
+    if not clean or len(clean) > 36:
+        return False
+    if _UNSAFE_POPUP_BTN_RE.search(clean):
+        return False
+    return bool(_SAFE_POPUP_BTN_RE.search(clean))
+
+
+def triage_notification_fast(
+    app: str,
+    sender: str,
+    message: str,
+    keys: list[str],
+    *,
+    min_confidence: float = 0.72,
+) -> dict[str, Any] | None:
+    """Fast Decisions API notification priority & spam classifier (~180-250ms, 0 output tokens)."""
+    if not is_enabled() or not keys:
+        return None
+    msg_clean = " ".join(str(message or "").strip().split())[:220]
+    if not msg_clean:
+        return None
+    inp = f"APP: {str(app or 'System')[:40]}\nSENDER: {str(sender or '')[:60]}\nMESSAGE: {msg_clean}"
+    questions = {
+        "priority": {
+            "type": "choice",
+            "instructions": "Classify how urgent this desktop notification is for the user right now.",
+            "criteria": {
+                "urgent": "Time-sensitive alert, failed build/error, missed call, security warning, or explicit ASAP/emergency request.",
+                "important": "Direct personal/work message asking a question or requesting action/file, meeting reminder, or invoice.",
+                "normal": "FYI message, routine status update, download complete, or non-urgent notification.",
+                "noise": "Promotional offer, coupon, sale, newsletter, marketing spam, or low-value social buzz.",
+            },
+        },
+        "is_spam": {
+            "type": "noul",
+            "instructions": "Is this notification promotional marketing, spam, discount offer, or ignorable noise?",
+        },
+    }
+    answers, model_used = call_decisions(inp, questions, keys)
+    if not answers:
+        return None
+    p_ans = answers.get("priority") or {}
+    choice = str(p_ans.get("choice") or "").strip().lower()
+    conf = float(p_ans.get("confidence") or 0.0)
+    spam_prob = float((answers.get("is_spam") or {}).get("noul") or 0.0)
+    if choice not in ("urgent", "important", "normal", "noise") or conf < min_confidence:
+        return None
+    return {
+        "priority": choice,
+        "confidence": conf,
+        "is_spam": spam_prob,
+        "model": model_used,
+    }
+
+
+def triage_popup_fast(
+    window_title: str,
+    prompt: str,
+    buttons: list[str],
+    keys: list[str],
+    *,
+    min_confidence: float = 0.80,
+) -> dict[str, Any] | None:
+    """Ask Decisions API which harmless dismiss button (if any) safely closes a non-sensitive popup."""
+    if not is_enabled() or not keys:
+        return None
+    safe_buttons: list[str] = []
+    seen_low: set[str] = set()
+    for b in buttons or []:
+        clean = " ".join(str(b or "").strip().split())
+        low = clean.lower()
+        if low in seen_low or not is_safe_popup_dismiss_button(clean):
+            continue
+        seen_low.add(low)
+        safe_buttons.append(clean)
+        if len(safe_buttons) >= 6:
+            break
+    if not safe_buttons:
+        return None
+    criteria: dict[str, str] = {
+        f"dismiss_{i}": f"Click harmless dismiss button '{lbl}'"
+        for i, lbl in enumerate(safe_buttons)
+    }
+    criteria["leave_open"] = "Do NOT click anything; leave the popup open for the user to read/decide."
+    inp = (
+        f"WINDOW: {str(window_title or '')[:100]}\n"
+        f"PROMPT: {str(prompt or '')[:420]}\n"
+        f"ALL_BUTTONS: {', '.join(str(b)[:32] for b in (buttons or [])[:10])}\n"
+        "Only dismiss harmless nags/tours/optional cookie banners/update reminders. Leave anything important open."
+    )
+    questions = {
+        "action": {
+            "type": "choice",
+            "instructions": "Should Jarvis click one of the harmless dismiss buttons or leave this popup open?",
+            "criteria": criteria,
+        },
+        "safe_to_dismiss": {
+            "type": "noul",
+            "instructions": "Is it completely harmless to dismiss this popup automatically without losing user work, consent choice, or important info?",
+        },
+    }
+    answers, model_used = call_decisions(inp, questions, keys)
+    if not answers:
+        return None
+    act = answers.get("action") or {}
+    choice = str(act.get("choice") or "")
+    conf = float(act.get("confidence") or 0.0)
+    safe_prob = float((answers.get("safe_to_dismiss") or {}).get("noul") or 0.0)
+    if conf < min_confidence:
+        return None
+    if choice == "leave_open":
+        return {"action": "leave_open", "button": "", "confidence": conf, "model": model_used}
+    if choice.startswith("dismiss_") and safe_prob >= 0.85:
+        try:
+            idx = int(choice.split("_", 1)[1])
+            lbl = safe_buttons[idx]
+        except (ValueError, IndexError):
+            return None
+        return {"action": "dismiss", "button": lbl, "confidence": conf, "model": model_used}
+    return None

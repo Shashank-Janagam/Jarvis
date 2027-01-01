@@ -609,6 +609,33 @@ class ScreenMonitor:
                 matched_kind = k
                 break
         if not matched_label:
+            # Optional fast Decisions triage on short button-like labels (still guarded by strict safe-dismiss firewall).
+            dec_mod = getattr(core, "decisions", None)
+            load_keys_fn = getattr(core, "load_gemini_keys", None)
+            if dec_mod is not None and callable(load_keys_fn) and hasattr(dec_mod, "triage_popup_fast") and hasattr(dec_mod, "is_safe_popup_dismiss_button"):
+                short_btns = [
+                    " ".join(str(ln).strip().split())
+                    for ln in lines[:45]
+                    if 1 <= len(str(ln or "").strip()) <= 36
+                ]
+                if any(dec_mod.is_safe_popup_dismiss_button(b) for b in short_btns):
+                    try:
+                        keys = load_keys_fn()
+                        if keys:
+                            tri = dec_mod.triage_popup_fast(
+                                title,
+                                " | ".join(str(x).strip() for x in lines[:18] if str(x).strip()),
+                                short_btns,
+                                keys,
+                            )
+                            if tri and tri.get("action") == "dismiss":
+                                cand = str(tri.get("button") or "").strip()
+                                if dec_mod.is_safe_popup_dismiss_button(cand):
+                                    matched_label = cand
+                                    matched_kind = "popup"
+                    except Exception:
+                        pass
+        if not matched_label:
             return "none"
         cdp_mod = getattr(core, "cdp", None)
         if cdp_mod is not None and cdp_mod.is_foreground_cdp(title):
@@ -623,14 +650,23 @@ class ScreenMonitor:
             return "busy"
         try:
             items = core._collect_ui_elements("active", max_depth=12, max_items=15, query=matched_label)
+            dec_mod = getattr(core, "decisions", None)
+            safe_fn = getattr(dec_mod, "is_safe_popup_dismiss_button", None)
             for e in items:
-                if match_safe_dismiss_label(e.get("name", ""), title) == matched_kind:
-                    cr, _ = core._perform_xy_click(e["cx"], e["cy"], extra={"via": "monitor_dismiss", "label": e["name"]})
+                ename = str(e.get("name", ""))
+                ok_exact = match_safe_dismiss_label(ename, title) == matched_kind
+                ok_tri = bool(
+                    callable(safe_fn)
+                    and ename.strip().lower() == matched_label.lower()
+                    and safe_fn(ename)
+                )
+                if ok_exact or ok_tri:
+                    cr, _ = core._perform_xy_click(e["cx"], e["cy"], extra={"via": "monitor_dismiss", "label": ename})
                     if cr.get("ok"):
                         with self._lock:
                             self._popups_dismissed += 1
                             self._last_dismiss_ts = time.monotonic()
-                        self._emit_notice(core, f"Dismissed {matched_kind} ({e['name']}).")
+                        self._emit_notice(core, f"Dismissed {matched_kind} ({ename}).")
                         return "dismissed"
         finally:
             core.nav.DESKTOP.release()
@@ -745,7 +781,8 @@ class ScreenMonitor:
             if (now - last_notif_poll) >= 2.0:
                 self._last_notif_poll_ts = now
                 try:
-                    new_alerts = core.NOTIF_MONITOR.poll_new(core._collect_notification_events())
+                    triage_keys = core.load_gemini_keys() if hasattr(core, "load_gemini_keys") else None
+                    new_alerts = core.NOTIF_MONITOR.poll_new(core._collect_notification_events(), keys=triage_keys)
                     sys_mod = getattr(core, "sys_ctrl", None)
                     suppress = bool(sys_mod is not None and sys_mod.is_focus_suppressing_alerts())
                     if suppress:

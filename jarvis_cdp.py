@@ -87,9 +87,33 @@ def _safe_http_url(raw: str) -> str | None:
     return text
 
 
+def _normalize_site_key(site: str) -> str:
+    raw = " ".join((site or "").strip().lower().split())
+    if not raw:
+        return ""
+    if "://" in raw or ("." in raw and " " not in raw):
+        host = (urlparse(raw if "://" in raw else f"https://{raw}").hostname or "").lower()
+        for known in list(SITE_SEARCH_URLS) + list(SITE_HOME_URLS):
+            if known and (host == known or f".{known}." in f".{host}."):
+                return known
+    return raw
+
+
+def resolve_site_url(site: str) -> str | None:
+    """Resolve a site name/alias (e.g. 'BOOKMYSHOW', 'bms', 'amazon') or URL to a safe http(s) URL."""
+    key = _normalize_site_key(site)
+    if key in SITE_HOME_URLS:
+        return SITE_HOME_URLS[key]
+    if key in SITE_SEARCH_URLS:
+        p = urlparse(SITE_SEARCH_URLS[key])
+        if p.scheme in ("http", "https") and p.netloc:
+            return f"{p.scheme}://{p.netloc}"
+    return _safe_http_url(site)
+
+
 def site_search_url(site: str, query: str) -> str | None:
     """Return a direct search URL for supported heavy sites, skipping search-bar click/type steps."""
-    key = " ".join((site or "").strip().lower().split())
+    key = _normalize_site_key(site)
     q = (query or "").strip()
     if not key or not q:
         return None
@@ -384,16 +408,25 @@ def search(site: str, query: str, port: int = DEFAULT_PORT) -> dict:
     url = site_search_url(site, query)
     if url:
         return navigate(url, port=port)
-    key = " ".join((site or "").strip().lower().split())
+    key = _normalize_site_key(site)
     home_url = SITE_HOME_URLS.get(key)
     if home_url and not is_connected(port, timeout=0.25):
         return navigate(home_url, port=port)
     if not is_connected(port, timeout=0.25):
         return {"ok": False, "error": f"Unsupported direct search site {site!r} and CDP Chrome not running."}
     # Fallback on SPAs like Azure Portal: focus the search box and submit query via CDP.
-    if home_url and key not in (page_url := str(snapshot(max_items=5, port=port).get("url") or "").lower()):
+    if home_url and key not in str(snapshot(max_items=5, port=port).get("url") or "").lower():
         return navigate(home_url, port=port)
-    return type_text(query, target="search", press_enter=True, port=port)
+    res = type_text(query, target="search", press_enter=True, port=port)
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "error": (
+                f"Site '{key or site}' has no direct search URL. "
+                "Inspect cdp_dom.items to click the item directly or click the page's search bar before typing."
+            ),
+        }
+    return res
 
 
 _SNAPSHOT_JS = """((maxItems) => {
@@ -1296,6 +1329,90 @@ def read_page(max_chars: int = 8000, port: int = DEFAULT_PORT) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+import re as _re_tabs
+from urllib.parse import urlparse as _urlparse_tabs
+
+_SENSITIVE_TAB_RE = _re_tabs.compile(
+    r"(?:bank|netbanking|checkout|payment|login|signin|sign-in|oauth|password|1password|bitwarden|wallet|\botp\b|\bupi\b|\b2fa\b|apikey|api[_-]?key|credential|\.env)",
+    _re_tabs.I,
+)
+
+
+def read_tabs(
+    query: str = "",
+    max_tabs: int = 8,
+    max_chars_per_tab: int = 2500,
+    port: int = DEFAULT_PORT,
+) -> dict:
+    """Read pure DOM text across multiple open Chrome tabs (zero screenshots, skips sensitive tabs)."""
+    if not is_connected(port, timeout=0.25):
+        return {"ok": False, "error": "CDP Chrome / extension is not running."}
+    try:
+        t0 = time.monotonic()
+        q = str(query or "").strip().lower()
+        cap_tabs = max(1, min(15, int(max_tabs or 8)))
+        per_tab = max(400, min(8000, int(max_chars_per_tab or 2500)))
+        pages = [p for p in _list_pages(port) if str(p.get("url") or "").startswith(("http://", "https://"))]
+        filtered = [p for p in pages if q in f"{p.get('title', '')} {p.get('url', '')}".lower()] if q else pages
+        out_tabs: list[dict] = []
+        for p in filtered[:cap_tabs]:
+            title = str(p.get("title") or "")
+            url = str(p.get("url") or "")
+            if _SENSITIVE_TAB_RE.search(f"{title} {url}"):
+                origin = ""
+                try:
+                    _u = _urlparse_tabs(url)
+                    origin = f"{_u.scheme}://{_u.netloc}"
+                except Exception:
+                    pass
+                out_tabs.append({
+                    "ok": True,
+                    "title": title,
+                    "url": origin or "[redacted]",
+                    "skipped_sensitive": True,
+                    "text": "",
+                    "headings": [],
+                    "tables": [],
+                })
+                continue
+            ws_url = p.get("webSocketDebuggerUrl")
+            if not ws_url:
+                continue
+            try:
+                res = asyncio.run(_cdp_call(
+                    ws_url,
+                    [("Runtime.evaluate", {"expression": f"{_READ_PAGE_JS}({per_tab})", "returnByValue": True})],
+                    timeout=3.5,
+                ))
+                val = (res[0].get("result") or {}).get("value")
+                if isinstance(val, dict) and val.get("ok"):
+                    out_tabs.append({
+                        "ok": True,
+                        "title": val.get("title") or title,
+                        "url": val.get("url") or url,
+                        "skipped_sensitive": False,
+                        "text": str(val.get("text") or ""),
+                        "headings": val.get("headings") or [],
+                        "tables": val.get("tables") or [],
+                        "truncated": bool(val.get("truncated")),
+                    })
+                else:
+                    out_tabs.append({"ok": False, "title": title, "url": url, "error": "Empty tab read"})
+            except Exception as exc:
+                out_tabs.append({"ok": False, "title": title, "url": url, "error": str(exc)})
+        return {
+            "ok": True,
+            "query": q,
+            "total_open_http_tabs": len(pages),
+            "matched_tabs": len(filtered),
+            "tab_count": len(out_tabs),
+            "tabs": out_tabs,
+            "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 _FILL_FORM_JS = """((profile, overwrite) => {
   const blockedRe = /pass|pwd|otp|pin|cvv|cvc|card|iban|bank|account|routing|ssn|aadhaar|aadhar|pan|captcha|secret|token|one-time-code|cc-/i;
   const aliases = {
@@ -1625,7 +1742,7 @@ CDP_TOOLS = [
     },
     {
         "name": "cdp_scroll",
-        "description": "Scroll down/up/left/right inside the fast CDP Chrome tab (supports inner scrollable panes like Azure blades) and return the newly visible DOM items.",
+        "description": "Scroll down/up/left/right inside the fast CDP/extension Chrome tab — OR pass target='<theater/venue/item name>' to instantly search the full DOM and scroll straight to it in ~15ms (returns found=false immediately if missing, avoiding repeated scrolling!).",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -1649,6 +1766,18 @@ CDP_TOOLS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {"max_chars": {"type": "NUMBER", "description": "Max characters to return (default 8000, max 20000)."}},
+        },
+    },
+    {
+        "name": "cdp_read_tabs",
+        "description": "Read clean DOM text across multiple open Chrome tabs at once (pure DOM, zero screenshots, automatically skips bank/login/payment/OTP tabs). Ideal for comparing products, summarizing open PRs/docs, or finding which tab contains something.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "Optional substring filter matching tab title or URL (e.g. 'github', 'laptop', 'amazon')."},
+                "max_tabs": {"type": "NUMBER", "description": "Max open tabs to read (default 8, max 15)."},
+                "max_chars_per_tab": {"type": "NUMBER", "description": "Max characters per tab (default 2500, max 8000)."},
+            },
         },
     },
 ]

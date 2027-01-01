@@ -131,6 +131,25 @@ def apply_env_defaults() -> None:
                 os.environ[k] = v
 
 
+def get_env_setting(key: str, default: str = "") -> str:
+    """Read a live setting from os.environ or .env files (via jarvis_groq's mtime-cached reader)."""
+    try:
+        import jarvis_groq
+        return jarvis_groq.get_live_env(key, default)
+    except Exception:
+        val = os.environ.get(key)
+        return val if val is not None else default
+
+
+def load_groq_keys() -> list[str]:
+    """Return configured Groq API keys via jarvis_groq's live .env reader."""
+    try:
+        import jarvis_groq
+        return jarvis_groq.load_groq_keys()
+    except Exception:
+        return []
+
+
 def _env_key_sort_key(name: str) -> tuple[int, int, str]:
     up = name.upper()
     if up.startswith("GEMINI_API_KEY"):

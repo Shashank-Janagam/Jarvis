@@ -282,8 +282,9 @@ class NotificationMonitor:
         self._baselined = False
         self._recent_alerts: list[dict] = []
 
-    def poll_new(self, events: list[dict]) -> list[dict]:
+    def poll_new(self, events: list[dict], keys: list[str] | None = None) -> list[dict]:
         new_important: list[dict] = []
+        fresh_items: list[dict] = []
         now = time.time()
         with self._lock:
             cur_ids = {str(e.get("id") or "") for e in events if e.get("id")}
@@ -305,6 +306,33 @@ class NotificationMonitor:
                 if sig_txt:
                     self._recent_sig_ts[sig_txt] = now
                 c["ts"] = now
+                fresh_items.append(c)
+
+        # Optional fast Gemini Decisions triage outside lock (never sends unredacted OTPs/secrets).
+        if keys and fresh_items:
+            try:
+                import jarvis_decisions as _dec
+            except Exception:
+                _dec = None
+            if _dec is not None:
+                for c in fresh_items:
+                    if c.get("category") == "security_otp" or c.get("secret_redacted"):
+                        continue
+                    try:
+                        tri = _dec.triage_notification_fast(c["app"], c["sender"], c["message"], keys)
+                    except Exception:
+                        tri = None
+                    if not tri:
+                        continue
+                    c["triage_model"] = tri.get("model", "")
+                    c["triage_confidence"] = round(float(tri.get("confidence") or 0.0), 3)
+                    if float(tri.get("is_spam") or 0.0) >= 0.80 or tri.get("priority") == "noise":
+                        c["priority"] = "low"
+                    elif tri.get("priority") in ("urgent", "important", "normal"):
+                        c["priority"] = tri["priority"]
+
+        with self._lock:
+            for c in fresh_items:
                 if c["priority"] in ("urgent", "important"):
                     new_important.append(c)
                     self._recent_alerts.append(c)

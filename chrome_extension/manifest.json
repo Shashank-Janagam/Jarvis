@@ -9,7 +9,8 @@
     "scripting",
     "alarms",
     "storage",
-    "debugger"
+    "debugger",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "http://*/*",

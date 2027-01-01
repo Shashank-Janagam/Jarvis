@@ -88,7 +88,7 @@ class FileIndexTests(unittest.TestCase):
 
         scan = self.idx.scan()
         self.assertTrue(scan["ok"])
-        self.assertEqual(scan["indexed"], 5)
+        self.assertEqual(scan["indexed"], 4)
 
         r_pdf = self.idx.search("neural network pruning", file_types="pdf")
         self.assertEqual(r_pdf["matches"][0]["name"], "research_paper.pdf")
@@ -104,9 +104,9 @@ class FileIndexTests(unittest.TestCase):
         r_xlsx = self.idx.search("acme cloud", file_types="excel")
         self.assertEqual(r_xlsx["matches"][0]["name"], "expenses.xlsx")
 
-        r_code = self.idx.search("verify_jwt_token", file_types="py")
-        self.assertEqual(r_code["matches"][0]["name"], "auth_service.py")
-        self.assertIn("L1:", r_code["matches"][0]["snippet"])
+        # Coding/config files (.py, .json, .js) must NOT be indexed or vectorized.
+        self.assertEqual(self.idx.search("verify_jwt_token", file_types="py")["matches"], [])
+        self.assertEqual(self.idx.search("auth_service")["matches"], [])
 
         # Sensitive & ignored files absent.
         self.assertEqual(self.idx.search("topsecretvalue")["matches"], [])
@@ -194,14 +194,16 @@ class FileIndexTests(unittest.TestCase):
         self.assertEqual(res["matches"][0]["name"], "Infosys resume.pdf")
         self.assertIn("live", res["matches"][0]["matched_in"])
 
-        # After scan, exact doc stem 'resume.pdf' ranks #1 ahead of both partial PDF and JSON sharing the token.
+        # After scan, exact doc stem 'resume.pdf' ranks #1 ahead of both partial PDF and TXT; .json is ignored.
+        (self.allowed / "resume_001.txt").write_text("resume draft", encoding="utf-8")
         (self.allowed / "resume_001.json").write_text('{"status":"resume"}', encoding="utf-8")
         _make_pdf(self.allowed / "resume.pdf", "Resume content")
         self.idx.scan()
         res2 = self.idx.search("resume")
         names = [m["name"] for m in res2["matches"]]
         self.assertEqual(names[0], "resume.pdf")
-        self.assertLess(names.index("Infosys resume.pdf"), names.index("resume_001.json"))
+        self.assertLess(names.index("Infosys resume.pdf"), names.index("resume_001.txt"))
+        self.assertNotIn("resume_001.json", names)
 
     def test_roman_academic_query_and_duplicate_copy_dedup(self):
         dl = self.allowed / "Downloads"
@@ -252,8 +254,10 @@ class FileIndexTests(unittest.TestCase):
         with patch.object(dj, "file_index") as mod_fi, \
              patch.object(dj, "_send_chat_message_fast", return_value=({"ok": True, "app": "WhatsApp"}, None)), \
              patch.object(dj, "_verify_chat_header_matches", return_value=(True, "Saiteja")), \
-             patch.object(dj, "_screen_thumb", side_effect=[1, 2, 2]), \
-             patch.object(dj, "_thumb_changed", return_value=True), \
+             patch.object(dj, "_screen_thumb", side_effect=[1, 2, 2, 2, 3]), \
+             patch.object(dj, "_thumb_changed", side_effect=lambda a, b: a != b), \
+             patch.object(dj, "_find_wa_green_send_button", return_value=None), \
+             patch.object(dj, "_inspect_chat_preview_ui", return_value=(False, None)), \
              patch.object(dj.file_dlg, "run_clipboard_action", autospec=True, return_value={"ok": True}) as mock_paste, \
              patch.object(dj.pyautogui, "press") as mock_press, \
              patch.object(dj, "_verify_after_action", side_effect=lambda p, **kw: (p, None)):
@@ -293,8 +297,10 @@ class FileIndexTests(unittest.TestCase):
             _make_pdf(good_f, "Ready to share.")
             mock_chat.return_value = ({"ok": True, "app": "WhatsApp", "header_verified": "Saiteja"}, None)
             with patch.object(dj, "_verify_chat_header_matches", return_value=(True, "Saiteja")), \
-                 patch.object(dj, "_screen_thumb", side_effect=[1, 2, 2]), \
-                 patch.object(dj, "_thumb_changed", return_value=True), \
+                 patch.object(dj, "_screen_thumb", side_effect=[1, 2, 2, 2, 3]), \
+                 patch.object(dj, "_thumb_changed", side_effect=lambda a, b: a != b), \
+                 patch.object(dj, "_find_wa_green_send_button", return_value=None), \
+                 patch.object(dj, "_inspect_chat_preview_ui", return_value=(False, None)), \
                  patch.object(dj.file_dlg, "run_clipboard_action", autospec=True, return_value={"ok": True}) as mock_paste, \
                  patch.object(dj.pyautogui, "press") as mock_press, \
                  patch.object(dj, "_verify_after_action", side_effect=lambda p, **kw: (p, None)):

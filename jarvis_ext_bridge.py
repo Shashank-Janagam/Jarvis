@@ -240,6 +240,12 @@ class ExtensionBridge:
                 print("[EXT] Standard Chrome extension CONNECTED — direct DOM mode ACTIVE.", flush=True)
             if not en:
                 print("[EXT] Extension is PAUSED from its popup — enable it to activate DOM/Decision mode.", flush=True)
+            on_conn = getattr(self, "_on_connect", None)
+            if en and callable(on_conn):
+                try:
+                    on_conn()
+                except Exception:
+                    pass
             disc_reason = ""
             try:
                 async for raw in ws:
@@ -364,33 +370,50 @@ class ExtensionBridge:
             return self.navigate(url)
         return self.status()
 
-    def navigate(self, url: str, port: int = 0) -> dict:
+    def _with_tab_params(self, payload: dict, tab_id: str | int = "", background: bool = False) -> dict:
+        if tab_id not in ("", None, 0, "0"):
+            payload["tab_id"] = str(tab_id)
+        if background:
+            payload["background"] = True
+        return payload
+
+    def navigate(self, url: str, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
         safe_url = cdp._safe_http_url(url)
         if not safe_url:
             return {"ok": False, "error": f"Invalid or disallowed URL: {url!r}"}
         t0 = time.monotonic()
-        res = self._call("navigate", {"url": safe_url}, timeout=6.0)
+        res = self._call("navigate", self._with_tab_params({"url": safe_url}, tab_id, background), timeout=8.0 if background else 6.0)
         res["navigated_to"] = safe_url
         res["via"] = "extension"
         res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
         return res
 
-    def search(self, site: str, query: str, port: int = 0) -> dict:
+    def search(self, site: str, query: str, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
         url = cdp.site_search_url(site, query)
         if url:
-            return self.navigate(url)
-        return self.type_text(query, target="search", press_enter=True)
+            return self.navigate(url, tab_id=tab_id, background=background)
+        key = cdp._normalize_site_key(site) if hasattr(cdp, "_normalize_site_key") else str(site or "").strip().lower()
+        res = self.type_text(query, target="search", press_enter=True, tab_id=tab_id, background=background)
+        if not res.get("ok") and key in getattr(cdp, "SITE_HOME_URLS", {}):
+            return {
+                **res,
+                "error": (
+                    f"Site '{key}' has no direct search URL. "
+                    "Inspect cdp_dom.items to click the item directly or click the page's search bar before typing."
+                ),
+            }
+        return res
 
-    def snapshot(self, max_items: int = 60, port: int = 0) -> dict:
+    def snapshot(self, max_items: int = 60, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
         t0 = time.monotonic()
-        res = self._call("snapshot", {"max_items": int(max(10, min(150, max_items)))}, timeout=4.0)
+        res = self._call("snapshot", self._with_tab_params({"max_items": int(max(10, min(150, max_items)))}, tab_id, background), timeout=4.5)
         res["via"] = "extension"
         res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
         return res
 
-    def click(self, target: str | int, index: int = 1, port: int = 0) -> dict:
+    def click(self, target: str | int, index: int = 1, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
         t0 = time.monotonic()
-        res = self._call("click", {"target": str(target or ""), "index": int(max(1, index or 1))}, timeout=5.0)
+        res = self._call("click", self._with_tab_params({"target": str(target or ""), "index": int(max(1, index or 1))}, tab_id, background), timeout=5.5)
         res["via"] = "extension"
         res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
         return res
@@ -419,6 +442,21 @@ class ExtensionBridge:
         res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
         return res
 
+    def read_tabs(self, query: str = "", max_tabs: int = 8, max_chars_per_tab: int = 2500, port: int = 0) -> dict:
+        t0 = time.monotonic()
+        res = self._call(
+            "read_tabs",
+            {
+                "query": str(query or "").strip(),
+                "max_tabs": max(1, min(15, int(max_tabs or 8))),
+                "max_chars_per_tab": max(400, min(8000, int(max_chars_per_tab or 2500))),
+            },
+            timeout=9.0,
+        )
+        res["via"] = "extension"
+        res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
+        return res
+
     def fill_form(self, profile: dict[str, str], overwrite: bool = False, port: int = 0) -> dict:
         t0 = time.monotonic()
         res = self._call("fill_form", {"profile": dict(profile), "overwrite": bool(overwrite)}, timeout=5.0)
@@ -426,34 +464,34 @@ class ExtensionBridge:
         res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
         return res
 
-    def type_text(self, text: str, target: str = "", press_enter: bool = False, port: int = 0) -> dict:
+    def type_text(self, text: str, target: str = "", press_enter: bool = False, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
         t0 = time.monotonic()
         res = self._call(
             "type",
-            {"text": str(text or ""), "target": str(target or ""), "press_enter": bool(press_enter)},
+            self._with_tab_params({"text": str(text or ""), "target": str(target or ""), "press_enter": bool(press_enter)}, tab_id, background),
+            timeout=5.5,
+        )
+        res["via"] = "extension"
+        res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
+        return res
+
+    def select_option(self, target: str | int, option_text: str, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
+        t0 = time.monotonic()
+        res = self._call(
+            "select",
+            self._with_tab_params({"target": str(target or ""), "option_text": str(option_text or "")}, tab_id, background),
             timeout=5.0,
         )
         res["via"] = "extension"
         res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
         return res
 
-    def select_option(self, target: str | int, option_text: str, port: int = 0) -> dict:
-        t0 = time.monotonic()
-        res = self._call(
-            "select",
-            {"target": str(target or ""), "option_text": str(option_text or "")},
-            timeout=4.5,
-        )
-        res["via"] = "extension"
-        res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
-        return res
-
-    def scroll(self, direction: str = "down", amount: int = 600, target: str = "", port: int = 0) -> dict:
+    def scroll(self, direction: str = "down", amount: int = 600, target: str = "", port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
         t0 = time.monotonic()
         res = self._call(
             "scroll",
-            {"direction": str(direction or "down"), "amount": int(amount or 600), "target": str(target or "")},
-            timeout=4.0,
+            self._with_tab_params({"direction": str(direction or "down"), "amount": int(amount or 600), "target": str(target or "")}, tab_id, background),
+            timeout=4.5,
         )
         res["via"] = "extension"
         res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
@@ -463,6 +501,49 @@ class ExtensionBridge:
         if not self.is_connected():
             return {"ok": False, "skipped": False, "error": "Extension not connected"}
         return self._call("skip_ad", {"skip_intros": bool(skip_intros)}, timeout=2.5)
+
+    def send_whatsapp_web(self, contact: str, message: str, send: bool = True) -> dict:
+        if not self.is_connected():
+            return {"ok": False, "error": "Extension not connected"}
+        t0 = time.monotonic()
+        res = self._call(
+            "whatsapp_send_bg",
+            {"contact": str(contact or "").strip(), "message": str(message or ""), "send": bool(send)},
+            timeout=20.0,
+        )
+        res["via"] = res.get("via") or "whatsapp_web_background"
+        res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
+        return res
+
+    def set_on_connect(self, cb) -> None:
+        self._on_connect = cb
+
+    def set_auto_next(self, enabled: bool) -> dict:
+        if not self.is_connected():
+            return {"ok": False, "error": "Chrome extension is not connected."}
+        return self._call("set_auto_next", {"enabled": bool(enabled)}, timeout=3.5)
+
+    def get_auto_next(self) -> dict:
+        if not self.is_connected():
+            return {"ok": False, "error": "Chrome extension is not connected."}
+        return self._call("get_auto_next", {}, timeout=3.0)
+
+    def read_whatsapp_web(self, contact: str, max_messages: int = 10, open_if_missing: bool = False) -> dict:
+        if not self.is_connected():
+            return {"ok": False, "error": "Extension not connected"}
+        t0 = time.monotonic()
+        res = self._call(
+            "whatsapp_read_bg",
+            {
+                "contact": str(contact or "").strip(),
+                "max_messages": max(4, min(20, int(max_messages or 10))),
+                "open_if_missing": bool(open_if_missing),
+            },
+            timeout=20.0,
+        )
+        res["via"] = res.get("via") or "whatsapp_web_background"
+        res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 1)
+        return res
 
 
 class WebDomFacade:
@@ -504,17 +585,25 @@ class WebDomFacade:
                 return res
         return self.cdp.focus_tab(url=url, query=query, port=port or self.cdp.DEFAULT_PORT)
 
-    def navigate(self, url: str, port: int = 0) -> dict:
-        return self._active().navigate(url)
+    def navigate(self, url: str, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
+        if self.ext.is_connected():
+            return self.ext.navigate(url, tab_id=tab_id, background=background)
+        return self.cdp.navigate(url)
 
-    def search(self, site: str, query: str, port: int = 0) -> dict:
-        return self._active().search(site, query)
+    def search(self, site: str, query: str, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
+        if self.ext.is_connected():
+            return self.ext.search(site, query, tab_id=tab_id, background=background)
+        return self.cdp.search(site, query)
 
-    def snapshot(self, max_items: int = 60, port: int = 0) -> dict:
-        return self._active().snapshot(max_items=max_items)
+    def snapshot(self, max_items: int = 60, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
+        if self.ext.is_connected():
+            return self.ext.snapshot(max_items=max_items, tab_id=tab_id, background=background)
+        return self.cdp.snapshot(max_items=max_items)
 
-    def click(self, target: str | int, index: int = 1, port: int = 0) -> dict:
-        return self._active().click(target, index=index)
+    def click(self, target: str | int, index: int = 1, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
+        if self.ext.is_connected():
+            return self.ext.click(target, index=index, tab_id=tab_id, background=background)
+        return self.cdp.click(target, index=index)
 
     def upload_file(self, file_path: str, target: str = "", index: int | None = None, port: int = 0) -> dict:
         if not self.ext.is_connected() and self.cdp.is_connected(port or self.cdp.DEFAULT_PORT, timeout=0.25):
@@ -525,17 +614,26 @@ class WebDomFacade:
             return self.ext.click_file_input(target=target, index=index, file_ext=ext)
         return self.cdp.upload_file(file_path, target=target, index=index, port=port or self.cdp.DEFAULT_PORT)
 
-    def type_text(self, text: str, target: str = "", press_enter: bool = False, port: int = 0) -> dict:
-        return self._active().type_text(text, target=target, press_enter=press_enter)
+    def type_text(self, text: str, target: str = "", press_enter: bool = False, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
+        if self.ext.is_connected():
+            return self.ext.type_text(text, target=target, press_enter=press_enter, tab_id=tab_id, background=background)
+        return self.cdp.type_text(text, target=target, press_enter=press_enter)
 
-    def select_option(self, target: str | int, option_text: str, port: int = 0) -> dict:
-        return self._active().select_option(target, option_text)
+    def select_option(self, target: str | int, option_text: str, port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
+        if self.ext.is_connected():
+            return self.ext.select_option(target, option_text, tab_id=tab_id, background=background)
+        return self.cdp.select_option(target, option_text)
 
-    def scroll(self, direction: str = "down", amount: int = 600, target: str = "", port: int = 0) -> dict:
-        return self._active().scroll(direction=direction, amount=amount, target=target)
+    def scroll(self, direction: str = "down", amount: int = 600, target: str = "", port: int = 0, tab_id: str | int = "", background: bool = False) -> dict:
+        if self.ext.is_connected():
+            return self.ext.scroll(direction=direction, amount=amount, target=target, tab_id=tab_id, background=background)
+        return self.cdp.scroll(direction=direction, amount=amount, target=target)
 
     def read_page(self, max_chars: int = 8000, port: int = 0) -> dict:
         return self._active().read_page(max_chars=max_chars)
+
+    def read_tabs(self, query: str = "", max_tabs: int = 8, max_chars_per_tab: int = 2500, port: int = 0) -> dict:
+        return self._active().read_tabs(query=query, max_tabs=max_tabs, max_chars_per_tab=max_chars_per_tab)
 
     def fill_form(self, profile: dict[str, str], overwrite: bool = False, port: int = 0) -> dict:
         return self._active().fill_form(profile, overwrite=overwrite)

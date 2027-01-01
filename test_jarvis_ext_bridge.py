@@ -134,23 +134,16 @@ class ExtensionBridgeTests(unittest.TestCase):
         self.assertEqual(r_wa["source"], "desktop_app")
         m_act.assert_called_once_with(wa_win)
 
-        # open_app('youtube') focuses existing Chrome tab via focus_tab() instead of calling cdp.navigate()!
-        ch_win = Mock(title="YouTube - Google Chrome", _hWnd=222)
+        # open_app('youtube') skips slow existing-tab focus checks and navigates directly into a new tab!
         with patch.object(dj, "_screen_thumb", return_value=None), \
              patch.object(dj, "_find_desktop_app_window", return_value=None), \
-             patch.object(dj, "_find_app_window", return_value=ch_win), \
-             patch.object(dj, "_activate_window") as m_act, \
-             patch.object(dj, "_wait_for_active_ui_ready"), \
-             patch.object(dj, "_verify_after_action", side_effect=lambda r, **kw: (r, None)), \
              patch.object(dj.cdp, "is_connected", return_value=True), \
-             patch.object(dj.cdp, "focus_tab", return_value={"ok": True, "focused_existing": True, "switched_to": "YouTube", "url": "https://www.youtube.com/watch?v=1", "via": "extension"}) as m_ft, \
-             patch.object(dj.cdp, "navigate", side_effect=AssertionError("Should not create/overwrite tab")):
+             patch.object(dj.cdp, "focus_tab", side_effect=AssertionError("Should skip slow focus_tab check")), \
+             patch.object(dj.cdp, "navigate", return_value={"ok": True, "url": "https://www.youtube.com", "via": "extension"}) as m_nav:
             r_yt, _ = dj.run_tool("open_app", {"name": "youtube"})
         self.assertTrue(r_yt["ok"])
-        self.assertTrue(r_yt["focused_existing"])
-        self.assertEqual(r_yt["source"], "browser_tab")
-        m_ft.assert_called_once()
-        m_act.assert_called_once_with(ch_win)
+        self.assertEqual(r_yt["via"], "extension")
+        m_nav.assert_called_once_with("https://www.youtube.com")
 
 
 if __name__ == "__main__":

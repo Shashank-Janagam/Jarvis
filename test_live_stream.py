@@ -699,7 +699,7 @@ class SpeechPrefix(unittest.TestCase):
         self.assertTrue(res_ok["ok"])
         self.assertEqual(res_ok["steps_taken"], 22)
 
-        # 2. Loop guard stops cleanly after 3 identical repeats in the same view.
+        # 2. Duplicate clicks in the same view are skipped (no hard 'repeating' abort) and only stop if stalled.
         with patch.multiple(j, _plan_next_step=lambda *a, **kw: {"action": "cdp_click", "args": {"target": "btn"}, "thought": "retry"},
                             run_tool=lambda n, a: ({"ok": True, "screen_changed": True}, None),
                             capture_screen_jpeg_b64=lambda **kw: "img",
@@ -709,7 +709,8 @@ class SpeechPrefix(unittest.TestCase):
              patch.object(j.pyautogui, "getAllTitles", return_value=["Chrome"]):
             res_loop, _ = j.execute_goal_loop("Loop test", max_steps=0)
         self.assertFalse(res_loop["ok"])
-        self.assertIn("repeating", res_loop["error"])
+        self.assertNotIn("repeating", res_loop["error"])
+        self.assertIn("no progress", res_loop["error"])
 
         # 3. Stall guard stops cleanly after 6 consecutive no-progress steps.
         idx = {"i": 0}
@@ -726,6 +727,36 @@ class SpeechPrefix(unittest.TestCase):
             res_stall, _ = j.execute_goal_loop("Stall test", max_steps=0)
         self.assertFalse(res_stall["ok"])
         self.assertIn("6 consecutive steps", res_stall["error"])
+
+        # 4. Same ephemeral tag_id (9) mapped to DIFFERENT buttons ('Pay 500' -> 'Accept' -> 'Skip') must NOT trip loop guard.
+        tag_seq = iter([
+            [{"tag": 9, "name": "Pay 500", "type": "Button", "pos": "bottom-center", "xy": [500, 916]}],
+            [{"tag": 9, "name": "Accept", "type": "Button", "pos": "middle-center", "xy": [585, 705]}],
+            [{"tag": 9, "name": "Skip", "type": "Button", "pos": "top-right", "xy": [905, 141]}],
+            [{"tag": 9, "name": "Done", "type": "Button", "pos": "middle-center", "xy": [500, 500]}],
+        ])
+        cur_tags = {"v": []}
+        step_i = {"i": 0}
+        def fake_tag_cap(**kw):
+            cur_tags["v"] = next(tag_seq, cur_tags["v"])
+            return "img"
+        def fake_tag_plan(*a, **kw):
+            step_i["i"] += 1
+            if step_i["i"] <= 3:
+                return {"action": "click_tag", "args": {"tag_id": 9}, "thought": f"step {step_i['i']}"}
+            return {"action": "done", "summary": "finished"}
+        with patch.multiple(j,
+                            _plan_next_step=fake_tag_plan,
+                            run_tool=lambda n, a: ({"ok": True, "screen_changed": True}, None),
+                            capture_screen_jpeg_b64=fake_tag_cap,
+                            get_som_tags_summary=lambda: cur_tags["v"],
+                            _collect_ui_elements=lambda *a, **kw: [], _collect_screen_text=lambda **kw: [],
+                            _active_window_title=lambda: "BookMyShow - Chrome", _uia_fg_hwnd=lambda: 10), \
+             patch.object(j.cdp, "is_foreground_cdp", return_value=False), \
+             patch.object(j.nav, "check_final", return_value="ok"), \
+             patch.object(j.pyautogui, "getAllTitles", return_value=["BookMyShow - Chrome"]):
+            res_tags, _ = j.execute_goal_loop("Tag reuse test", max_steps=0)
+        self.assertTrue(res_tags["ok"])
 
     def test_goal_done_preserves_summary_and_load_resume_wakeup(self):
         # 1. Decision verifier proof must NOT overwrite planner's exact summary/evidence (e.g. 'Stopped (deallocated)').

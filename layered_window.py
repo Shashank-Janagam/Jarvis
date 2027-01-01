@@ -3,6 +3,8 @@ import ctypes as ct
 import uuid
 from ctypes import wintypes as wt
 
+from PIL import Image
+
 
 class _GUID(ct.Structure):
     _fields_ = [("d1", ct.c_uint32), ("d2", ct.c_uint16), ("d3", ct.c_uint16), ("d4", ct.c_ubyte * 8)]
@@ -66,6 +68,9 @@ user.IsWindow.argtypes = [wt.HWND]
 user.IsWindow.restype = wt.BOOL
 user.GetParent.argtypes = [wt.HWND]
 user.GetParent.restype = wt.HWND
+user.GetDC.argtypes = [wt.HWND]
+user.GetDC.restype = wt.HDC
+user.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
 user.GetWindowLongW.argtypes = [wt.HWND, ct.c_int]
 user.SetWindowLongW.argtypes = [wt.HWND, ct.c_int, wt.LONG]
 user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
@@ -118,6 +123,39 @@ gdi.SelectObject.argtypes = [wt.HDC, wt.HANDLE]
 gdi.SelectObject.restype = wt.HANDLE
 gdi.DeleteObject.argtypes = [wt.HANDLE]
 gdi.DeleteDC.argtypes = [wt.HDC]
+gdi.BitBlt.argtypes = [wt.HDC, ct.c_int, ct.c_int, ct.c_int, ct.c_int,
+                       wt.HDC, ct.c_int, ct.c_int, wt.DWORD]
+
+
+def screen_luma(left: int, top: int, width: int, height: int) -> Image.Image:
+    """Sample just the overlay footprint instead of capturing every monitor."""
+    screen = user.GetDC(None)
+    if not screen:
+        raise ct.WinError(ct.get_last_error())
+    dc = bitmap = old = None
+    try:
+        dc = gdi.CreateCompatibleDC(screen)
+        if not dc:
+            raise ct.WinError(ct.get_last_error())
+        header = BitmapHeader(ct.sizeof(BitmapHeader), width, -height, 1, 32)
+        bits = ct.c_void_p()
+        bitmap = gdi.CreateDIBSection(dc, header, 0, ct.byref(bits), None, 0)
+        if not bitmap or not bits.value:
+            raise ct.WinError(ct.get_last_error())
+        old = gdi.SelectObject(dc, bitmap)
+        if not old or not gdi.BitBlt(dc, 0, 0, width, height, screen, left, top, 0x00CC0020):
+            raise ct.WinError(ct.get_last_error())
+        gdi.GdiFlush()
+        data = ct.string_at(bits, width * height * 4)
+        return Image.frombytes("RGB", (width, height), data, "raw", "BGRX").convert("L")
+    finally:
+        if old:
+            gdi.SelectObject(dc, old)
+        if bitmap:
+            gdi.DeleteObject(bitmap)
+        if dc:
+            gdi.DeleteDC(dc)
+        user.ReleaseDC(None, screen)
 
 
 def is_valid(hwnd) -> bool:
@@ -125,12 +163,14 @@ def is_valid(hwnd) -> bool:
     return bool(hwnd and user.IsWindow(hwnd))
 
 
-def enable(root, click_through: bool = False, show_in_taskbar: bool = False):
+def enable(root, click_through: bool = False, show_in_taskbar: bool = False, *, activatable: bool = False):
     root.update_idletasks()
     hwnd = user.GetParent(root.winfo_id())
     # WS_EX_LAYERED | WS_EX_NOACTIVATE keeps alpha & focus untouched; WS_EX_TRANSPARENT passes clicks through.
     # show_in_taskbar swaps WS_EX_TOOLWINDOW -> WS_EX_APPWINDOW so the main floating widget appears on the taskbar.
-    styles = user.GetWindowLongW(hwnd, -20) | 0x00080000 | 0x08000000
+    styles = user.GetWindowLongW(hwnd, -20) | 0x00080000
+    if not activatable:
+        styles |= 0x08000000
     if show_in_taskbar:
         styles = (styles & ~0x00000080) | 0x00040000
     else:

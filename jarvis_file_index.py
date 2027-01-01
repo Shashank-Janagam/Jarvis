@@ -17,20 +17,25 @@ import threading
 import time
 from typing import Callable
 
+import jarvis_embeddings as _emb_mod
 import jarvis_file_dialog as file_dlg
 
 DOC_EXTS = frozenset({".pdf", ".docx", ".pptx", ".xlsx"})
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic"})
 VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".wmv"})
 MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
-TEXT_EXTS = frozenset({".txt", ".md", ".markdown", ".rst", ".csv", ".tsv", ".log", ".json", ".yaml", ".yml", ".toml", ".xml", ".ini", ".cfg"})
+HUMAN_TEXT_EXTS = frozenset({".txt", ".md", ".markdown", ".rst", ".csv", ".tsv"})
+CONFIG_DATA_EXTS = frozenset({".log", ".json", ".yaml", ".yml", ".toml", ".xml", ".ini", ".cfg"})
+TEXT_EXTS = HUMAN_TEXT_EXTS | CONFIG_DATA_EXTS
 CODE_EXTS = frozenset({
     ".py", ".pyw", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
     ".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".cs", ".go", ".rs",
     ".php", ".rb", ".swift", ".scala", ".sql", ".html", ".htm", ".css",
     ".scss", ".sh", ".ps1", ".bat", ".r", ".dart",
 })
-INDEXED_EXTS = DOC_EXTS | TEXT_EXTS | CODE_EXTS | MEDIA_EXTS
+# Index & vectorize ONLY human-readable documents, prose/CSV notes, and media (no source code, JSON, configs, or logs).
+EMBED_EXTS = DOC_EXTS | HUMAN_TEXT_EXTS | IMAGE_EXTS
+INDEXED_EXTS = DOC_EXTS | HUMAN_TEXT_EXTS | MEDIA_EXTS
 
 IGNORED_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv",
@@ -242,6 +247,31 @@ def is_sensitive_file(path: pathlib.Path) -> bool:
         return True
     name_low = path.name.lower()
     return any(tok in name_low for tok in ("token", "private_key", "passwords", "keystore"))
+
+
+_SPELLING_GROUPS = (
+    ("license", "licence"),
+    ("aadhar", "aadhaar", "adhar"),
+    ("color", "colour"),
+    ("favor", "favour"),
+    ("favorite", "favourite"),
+    ("center", "centre"),
+    ("program", "programme"),
+    ("catalog", "catalogue"),
+    ("defense", "defence"),
+    ("organization", "organisation"),
+    ("analyze", "analyse"),
+    ("authorize", "authorise"),
+    ("recognize", "recognise"),
+    ("cheque", "check"),
+)
+_SPELLING_VARIANTS: dict[str, tuple[str, ...]] = {
+    word: group for group in _SPELLING_GROUPS for word in group
+}
+
+
+def _token_variants(tok: str) -> tuple[str, ...]:
+    return _SPELLING_VARIANTS.get(tok, (tok,))
 
 
 def _norm_text(text: str) -> str:
@@ -723,6 +753,20 @@ class FileIndex:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS file_embeddings (
+                path TEXT PRIMARY KEY,
+                model TEXT NOT NULL,
+                mtime REAL NOT NULL,
+                vec BLOB NOT NULL,
+                vec_kind TEXT NOT NULL DEFAULT 'text'
+            )
+            """
+        )
+        fe_cols = [r[1] for r in conn.execute("PRAGMA table_info(file_embeddings)").fetchall()]
+        if fe_cols and "vec_kind" not in fe_cols:
+            conn.execute("ALTER TABLE file_embeddings ADD COLUMN vec_kind TEXT NOT NULL DEFAULT 'text'")
         fc_cols = [r[1] for r in conn.execute("PRAGMA table_info(file_contents)").fetchall()]
         if fc_cols and "ocr_done" not in fc_cols:
             conn.execute("ALTER TABLE file_contents ADD COLUMN ocr_done INTEGER NOT NULL DEFAULT 0")
@@ -1003,6 +1047,8 @@ class FileIndex:
                     def _delete_stale():
                         conn.executemany("DELETE FROM files WHERE path = ?", stale)
                         conn.executemany("DELETE FROM file_contents WHERE path = ?", stale)
+                        conn.executemany("DELETE FROM file_embeddings WHERE path = ?", stale)
+                        conn.executemany("DELETE FROM file_contents WHERE path = ?", stale)
                     try:
                         self._run_db_write(conn, _delete_stale)
                         removed = len(stale)
@@ -1056,6 +1102,7 @@ class FileIndex:
                         def _del_one(k=key):
                             conn.execute("DELETE FROM files WHERE path = ?", (k,))
                             conn.execute("DELETE FROM file_contents WHERE path = ?", (k,))
+                            conn.execute("DELETE FROM file_embeddings WHERE path = ?", (k,))
                         self._run_db_write(conn, _del_one)
                         continue
                     if _has_ignored_ancestor(rp, next(pathlib.Path(r) for r in roots if is_path_within_roots(rp, [r]))):
@@ -1294,6 +1341,114 @@ class FileIndex:
                     })
         return hits
 
+    def set_embedding_keys_fn(self, keys_fn: Callable[[], list[str]] | None) -> None:
+        with self._lock:
+            self._embed_keys_fn = keys_fn
+
+    def index_embeddings(self, keys: list[str] | None = None, max_items: int = 60, batch_size: int = 20) -> dict:
+        """Compute & cache 256-dim Gemini Embedding 2 vectors for newly added/updated non-sensitive files."""
+        if not _emb_mod.is_enabled():
+            return {"ok": False, "error": "Semantic embeddings disabled.", "embedded": 0}
+        with self._lock:
+            if not self._enabled:
+                return {"ok": False, "error": "File index is not enabled.", "embedded": 0}
+            roots = list(self._allowed)
+            k_fn = getattr(self, "_embed_keys_fn", None)
+        eff_keys = list(keys) if keys is not None else (k_fn() if callable(k_fn) else [])
+        if not eff_keys:
+            return {"ok": False, "error": "No Gemini API keys available for embeddings.", "embedded": 0}
+        cap = max(1, min(300, int(max_items or 60)))
+        bsize = max(1, min(50, int(batch_size or 20)))
+        conn = self._connect()
+        embedded = 0
+        model_used = ""
+        try:
+            # Remove any previously vectorized non-human-readable rows (code, JSON, configs, videos) before querying.
+            embed_ph = ",".join("?" for _ in EMBED_EXTS)
+            embed_list = tuple(sorted(EMBED_EXTS))
+            doc_ph = ",".join("?" for _ in DOC_EXTS)
+            doc_list = tuple(sorted(DOC_EXTS))
+            rows = conn.execute(
+                f"""
+                SELECT f.path, f.name, f.ext, f.folder, f.mtime, COALESCE(c.content_text, '')
+                FROM files f
+                LEFT JOIN file_contents c ON c.path = f.path
+                LEFT JOIN file_embeddings e ON e.path = f.path
+                WHERE LOWER(f.ext) IN ({embed_ph})
+                  AND (e.path IS NULL OR ABS(e.mtime - f.mtime) > 0.01)
+                ORDER BY CASE WHEN LOWER(f.ext) IN ({doc_ph}) THEN 0 ELSE 1 END, f.mtime DESC
+                LIMIT ?
+                """,
+                (*embed_list, *doc_list, cap),
+            ).fetchall()
+            text_todo: list[tuple[str, float, str]] = []
+            image_todo: list[tuple[str, float, str, pathlib.Path]] = []
+            for p_str, name, ext, fold, mtime, ctext in rows:
+                fp = pathlib.Path(p_str)
+                ext_low = str(ext or fp.suffix).lower()
+                if ext_low not in EMBED_EXTS or is_sensitive_file(fp) or not is_path_within_roots(fp, roots):
+                    continue
+                raw_txt = str(ctext or "").strip()
+                hint_txt = f"FILE: {name}\nFOLDER: {pathlib.Path(fold).name}"
+                # Use native multimodal image embedding for non-textual photos/graphics (sparse/empty OCR).
+                if ext_low in IMAGE_EXTS and len(raw_txt) < 40:
+                    image_todo.append((p_str, float(mtime), hint_txt, fp))
+                else:
+                    safe_txt = mask_sensitive_text(raw_txt[:1500])
+                    text_todo.append((p_str, float(mtime), f"{hint_txt}\n{safe_txt}".strip()))
+
+            for i in range(0, len(text_todo), bsize):
+                chunk = text_todo[i:i + bsize]
+                vecs, m_name = _emb_mod.batch_embed_texts(
+                    [c[2] for c in chunk],
+                    eff_keys,
+                    task_type="RETRIEVAL_DOCUMENT",
+                )
+                if not vecs:
+                    break
+                model_used = m_name
+                upserts = [
+                    (p_str, m_name, mtime, _emb_mod.pack_vec(vec), "text")
+                    for (p_str, mtime, _), vec in zip(chunk, vecs)
+                ]
+                def _write_batch(u=upserts):
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO file_embeddings(path, model, mtime, vec, vec_kind) VALUES (?, ?, ?, ?, ?)",
+                        u,
+                    )
+                self._run_db_write(conn, _write_batch)
+                embedded += len(upserts)
+
+            img_embedded = 0
+            for p_str, mtime, hint_txt, fp in image_todo:
+                img_b64 = _emb_mod.image_to_embed_jpeg_b64(fp)
+                if not img_b64:
+                    continue
+                vec, m_name = _emb_mod.embed_image_multimodal(img_b64, hint_txt, eff_keys)
+                if not vec:
+                    break
+                model_used = m_name
+                row_u = (p_str, m_name, mtime, _emb_mod.pack_vec(vec), "image")
+                def _write_img(r=row_u):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO file_embeddings(path, model, mtime, vec, vec_kind) VALUES (?, ?, ?, ?, ?)",
+                        r,
+                    )
+                self._run_db_write(conn, _write_img)
+                embedded += 1
+                img_embedded += 1
+        finally:
+            conn.close()
+        return {"ok": True, "embedded": embedded, "images_embedded": img_embedded, "model": model_used}
+
+    def index_embeddings_async(self, keys: list[str] | None = None, max_items: int = 60) -> None:
+        threading.Thread(
+            target=self.index_embeddings,
+            kwargs={"keys": keys, "max_items": max_items},
+            name="JarvisFileEmbeddings",
+            daemon=True,
+        ).start()
+
     def search(
         self,
         query: str,
@@ -1301,6 +1456,8 @@ class FileIndex:
         folder: str = "",
         limit: int = 8,
         time_filter: str = "",
+        semantic: bool = True,
+        keys: list[str] | None = None,
     ) -> dict:
         raw_q = " ".join(str(query or "").strip().split())
         if not raw_q:
@@ -1375,7 +1532,12 @@ class FileIndex:
             # Skip full-table content LIKE scan when we already have a strong filename match (>= 90).
             has_strong_name_hit = any(m["_name_score"] >= 90.0 for m in scored_map.values())
             if content_tokens and not has_strong_name_hit:
-                like_parts = ["c.content_norm LIKE ?" for _ in content_tokens]
+                expanded_tokens: list[str] = []
+                for t in content_tokens:
+                    for v in _token_variants(t):
+                        if v not in expanded_tokens:
+                            expanded_tokens.append(v)
+                like_parts = ["c.content_norm LIKE ?" for _ in expanded_tokens]
                 c_where = [f"f.ext IN ({','.join('?' for _ in exts)})"] if exts else []
                 c_params: list = list(sorted(exts)) if exts else []
                 if min_mtime is not None:
@@ -1385,7 +1547,7 @@ class FileIndex:
                     c_where.append("f.mtime < ?")
                     c_params.append(max_mtime)
                 c_where.append(f"({' OR '.join(like_parts)})")
-                c_params.extend(f"%{t}%" for t in content_tokens)
+                c_params.extend(f"%{t}%" for t in expanded_tokens)
                 for row in conn.execute(
                     f"SELECT f.path, f.name, f.stem, f.ext, f.folder, f.size, f.mtime, f.name_norm, c.content_norm "
                     f"FROM file_contents c JOIN files f ON f.path = c.path WHERE {' AND '.join(c_where)}",
@@ -1399,10 +1561,24 @@ class FileIndex:
                 fp = pathlib.Path(p_str)
                 if is_sensitive_file(fp) or not is_path_within_roots(fp, roots):
                     continue
-                tok_in_content = sum(1 for t in tokens if t in content_norm) if tokens else 0
+                tok_in_content = sum(
+                    1 for t in tokens if any(v in content_norm for v in _token_variants(t))
+                ) if tokens else 0
                 q_tok_phrase = " ".join(tokens)
+                phrase_hit = False
+                padded_cn = f" {content_norm} "
+                if q_norm and len(q_norm) >= 4:
+                    q_words = q_norm.split()
+                    if any(
+                        f" {cand} " in padded_cn
+                        for cand in (
+                            [" ".join(q_words[:-1] + [v]) for v in _token_variants(q_words[-1])]
+                            if q_words else [q_norm]
+                        )
+                    ):
+                        phrase_hit = True
                 content_score = 0.0
-                if q_norm and len(q_norm) >= 4 and f" {q_norm} " in f" {content_norm} ":
+                if phrase_hit:
                     content_score = 78.0
                 elif q_tok_phrase and len(q_tok_phrase) >= 4 and q_tok_phrase in content_norm:
                     content_score = 75.0
@@ -1437,6 +1613,110 @@ class FileIndex:
             if scanning or total_indexed == 0:
                 for hit in self._live_filename_scan(roots, exts, folder_filter, seen_keys, q_norm, q_compact, tokens):
                     scored_map.setdefault(hit["path"], hit)
+
+            # Hybrid semantic vector search (gemini-embedding-2):
+            # - Boosts existing keyword/OCR matches when strongly aligned.
+            # - Adds pure-semantic fallback candidates ONLY when keyword/OCR found no real match
+            #   and the vector is a strong outlier (prevents unrelated code/paper noise like 0.58-0.63 baseline cosine).
+            semantic_used = False
+            has_kw_match = any(m["score"] >= 68.0 for m in scored_map.values())
+            with self._lock:
+                k_fn = getattr(self, "_embed_keys_fn", None)
+            eff_keys = list(keys) if keys is not None else (k_fn() if callable(k_fn) else [])
+            if semantic and _emb_mod.is_enabled() and eff_keys and not has_kw_match:
+                e_where: list[str] = []
+                e_params: list = []
+                if exts:
+                    e_where.append(f"f.ext IN ({','.join('?' for _ in exts)})")
+                    e_params.extend(sorted(exts))
+                if min_mtime is not None:
+                    e_where.append("f.mtime >= ?")
+                    e_params.append(min_mtime)
+                if max_mtime is not None:
+                    e_where.append("f.mtime < ?")
+                    e_params.append(max_mtime)
+                e_sql = (
+                    "SELECT f.path, f.name, f.ext, f.folder, f.size, f.mtime, e.model, e.vec_kind, e.vec "
+                    "FROM file_embeddings e JOIN files f ON f.path = e.path"
+                    + ((" WHERE " + " AND ".join(e_where)) if e_where else "")
+                )
+                emb_rows = conn.execute(e_sql, e_params).fetchall()
+                if emb_rows:
+                    q_vec, q_model = _emb_mod.embed_text(raw_q, eff_keys, task_type="RETRIEVAL_QUERY")
+                    if q_vec:
+                        semantic_used = True
+                        try:
+                            min_sim = max(0.55, min(0.95, float(os.getenv("DESKTOP_EMBED_MIN_SIM", "0.68").strip() or "0.68")))
+                        except ValueError:
+                            min_sim = 0.68
+                        try:
+                            img_min_sim = max(0.20, min(0.90, float(os.getenv("DESKTOP_IMAGE_EMBED_MIN_SIM", "0.30").strip() or "0.30")))
+                        except ValueError:
+                            img_min_sim = 0.30
+                        txt_hits: list[tuple[float, tuple]] = []
+                        img_hits: list[tuple[float, tuple]] = []
+                        txt_sims: list[float] = []
+                        img_sims: list[float] = []
+                        for row in emb_rows:
+                            p_str, name, ext, fold, size, mtime, e_model, v_kind, blob = row
+                            if q_model and e_model and e_model != q_model:
+                                continue
+                            if folder_filter and folder_filter not in fold.casefold():
+                                continue
+                            fp = pathlib.Path(p_str)
+                            if is_sensitive_file(fp) or not is_path_within_roots(fp, roots):
+                                continue
+                            d_vec = _emb_mod.unpack_vec(blob)
+                            sim = _emb_mod.cosine_similarity(q_vec, d_vec)
+                            if v_kind == "image":
+                                img_sims.append(sim)
+                                if sim >= img_min_sim:
+                                    img_hits.append((sim, row))
+                            else:
+                                txt_sims.append(sim)
+                                if sim >= min_sim:
+                                    txt_hits.append((sim, row))
+                        # Require clear separation above each modality's median (cross-modal image cosine is lower).
+                        if len(txt_sims) >= 10:
+                            ts = sorted(txt_sims)
+                            floor_t = max(min_sim, ts[len(ts) // 2] + 0.12)
+                            txt_hits = [(s, r) for s, r in txt_hits if s >= floor_t]
+                        if len(img_sims) >= 10:
+                            ims = sorted(img_sims)
+                            floor_i = max(img_min_sim, ims[len(ims) // 2] + 0.06)
+                            img_hits = [(s, r) for s, r in img_hits if s >= floor_i]
+                        txt_hits.sort(key=lambda x: -x[0])
+                        img_hits.sort(key=lambda x: -x[0])
+                        combined_hits = sorted(txt_hits[:5] + img_hits[:5], key=lambda x: -x[0])[:5]
+                        for sim, (p_str, name, ext, fold, size, mtime, _e_model, v_kind, _blob) in combined_hits:
+                            if v_kind == "image":
+                                sem_score = min(67.0, 38.0 + max(0.0, sim - 0.25) * 90.0)
+                                via_lbl = "semantic (image)"
+                            else:
+                                sem_score = min(67.0, 35.0 + (sim - 0.55) * 90.0)
+                                via_lbl = "semantic"
+                            if prefer_docs and ext in DOC_EXTS:
+                                sem_score = min(67.0, sem_score + 2.0)
+                            prev = scored_map.get(p_str)
+                            if prev is not None:
+                                prev["score"] = round(min(100.0, max(prev["score"], sem_score) + 6.0), 1)
+                                if "semantic" not in prev.get("matched_in", ""):
+                                    prev["matched_in"] = f"{prev['matched_in']}+semantic"
+                                prev["similarity"] = round(sim, 3)
+                            else:
+                                scored_map[p_str] = {
+                                    "path": p_str,
+                                    "name": name,
+                                    "ext": ext,
+                                    "folder": fold,
+                                    "size": size,
+                                    "mtime": round(mtime, 1),
+                                    "score": round(sem_score, 1),
+                                    "matched_in": via_lbl,
+                                    "similarity": round(sim, 3),
+                                    "snippet": "",
+                                    "_name_score": 0.0,
+                                }
 
             scored = list(scored_map.values())
             scored.sort(key=lambda x: (-x["score"], -x["mtime"], "documents" not in x["folder"].casefold(), x["name"].casefold()))
@@ -1502,6 +1782,7 @@ class FileIndex:
             "ambiguous": ambiguous,
             "scanning": scanning,
             "indexed_count": total_indexed,
+            "semantic_used": semantic_used,
             "note": note,
         }
 
