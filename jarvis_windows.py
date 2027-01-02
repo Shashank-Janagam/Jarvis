@@ -152,6 +152,11 @@ def _activate_window(_dj, win) -> None:
 def _local_instant_command(_dj, fragments: list[str], include_open: bool = False) -> tuple[str, dict, str] | None:
     """Match unambiguous, non-destructive commands for zero-LLM local execution."""
     text = _dj._normalize_early_text(" ".join(fragments))
+    if "recent" in text or "hologram" in text or "latest" in text:
+        from hologram_view import parse_recent_hologram_intent
+        browse = parse_recent_hologram_intent(text, allow_nav=True)
+        if browse:
+            return "hologram_files", browse, _instant_action_key(_dj, "hologram_files", browse)
     m = _dj._re.match(
         r"^(?:(?:hey )?jarvis,? )?(?:(?:can|could|would) you )?(?:please )?"
         r"(volume up|increase volume|raise volume|turn up volume|louder|"
@@ -227,6 +232,8 @@ def _local_instant_command(_dj, fragments: list[str], include_open: bool = False
 
 
 def _instant_action_key(_dj, name: str, args: dict) -> str:
+    if name == "hologram_files":
+        return "hologram:" + str(args.get("action") or "show") + ":" + str(args.get("query") or "")
     if name == "press_hotkey":
         keys = tuple(_dj.KEY_ALIASES.get(str(k).lower().strip(), str(k).lower().strip()) for k in (args.get("keys") or []))
         if keys == ("volumeup",):
@@ -662,16 +669,122 @@ def _run_manage_tabs(_dj, args: dict) -> tuple[dict, str | None]:
     return {"ok": False, "error": f"Unknown manage_tabs action '{action}'."}, None
 
 
+_START_APPS_STAMP: tuple | None = None
+_START_APPS_DISK_STAMP: tuple | None = None
+_START_APPS_DISK_MAX_AGE = 43200.0  # 12h disk cache; refreshes immediately on install stamp change or async after 300s
+
+
+def _current_apps_stamp(_dj) -> tuple:
+    """Fast (<5ms) fingerprint of Windows Store Appx registry count/mtime and Start Menu/Desktop folders."""
+    appx_sig = (0, 0)
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages",
+        ) as key:
+            n_sub, _n_val, mod_ns = winreg.QueryInfoKey(key)
+            appx_sig = (int(n_sub), int(mod_ns))
+    except Exception:
+        pass
+    dir_mtimes: list[int] = []
+    for base_env, rel in (
+        ("APPDATA", r"Microsoft\Windows\Start Menu\Programs"),
+        ("ProgramData", r"Microsoft\Windows\Start Menu\Programs"),
+        ("USERPROFILE", "Desktop"),
+        ("PUBLIC", "Desktop"),
+    ):
+        base = _dj.os.environ.get(base_env, "")
+        if not base:
+            dir_mtimes.append(0)
+            continue
+        try:
+            p = _dj.pathlib.Path(base) / rel
+            dir_mtimes.append(int(p.stat().st_mtime_ns) if p.exists() else 0)
+        except Exception:
+            dir_mtimes.append(0)
+    return (appx_sig[0], appx_sig[1], *dir_mtimes)
+
+
+def _start_apps_cache_path(_dj):
+    return _dj.jarvis_config.get_user_config_dir() / "start_apps_cache.json"
+
+
+def _load_start_apps_disk_cache(_dj) -> tuple[float, list[tuple[str, str]]] | None:
+    global _START_APPS_DISK_STAMP
+    try:
+        cp = _start_apps_cache_path(_dj)
+        if not cp.exists():
+            _START_APPS_DISK_STAMP = None
+            return None
+        data = _dj.json.loads(cp.read_text(encoding="utf-8"))
+        saved_at = float(data.get("ts") or 0.0)
+        raw_items = data.get("items") or []
+        if not saved_at or (_dj.time.time() - saved_at) > _START_APPS_DISK_MAX_AGE or not isinstance(raw_items, list):
+            _START_APPS_DISK_STAMP = None
+            return None
+        parsed = [(str(n), str(pt)) for n, pt in raw_items if n and pt]
+        if not parsed:
+            _START_APPS_DISK_STAMP = None
+            return None
+        raw_stamp = data.get("stamp")
+        _START_APPS_DISK_STAMP = tuple(int(v) for v in raw_stamp) if isinstance(raw_stamp, list) and raw_stamp else None
+        return (saved_at, parsed)
+    except Exception:
+        _START_APPS_DISK_STAMP = None
+        return None
+
+
+def _save_start_apps_disk_cache(_dj, items: list[tuple[str, str]]) -> None:
+    global _START_APPS_DISK_STAMP, _START_APPS_STAMP
+    try:
+        cp = _start_apps_cache_path(_dj)
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        stamp = _current_apps_stamp(_dj)
+        _START_APPS_DISK_STAMP = stamp
+        _START_APPS_STAMP = stamp
+        payload = {"ts": _dj.time.time(), "stamp": list(stamp), "items": [[n, pt] for n, pt in items]}
+        cp.write_text(_dj.json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def _get_start_apps(_dj, force_refresh: bool = False) -> list[tuple[str, str]]:
-    """Enumerate installed Windows apps via shell:AppsFolder plus Start Menu/Desktop .lnk shortcuts."""
-    pass
-    with _dj._START_APPS_LOCK:
-        if not force_refresh and _dj._START_APPS_CACHE is not None and (_dj.time.monotonic() - _dj._START_APPS_CACHE[0]) < 300.0:
-            return _dj._START_APPS_CACHE[1]
+    """Enumerate installed Windows apps via shell:AppsFolder plus Start Menu/Desktop .lnk shortcuts (with stamp-checked disk cache)."""
+    global _START_APPS_STAMP
+    if not force_refresh:
+        cur_stamp = _current_apps_stamp(_dj)
+        with _dj._START_APPS_LOCK:
+            if (
+                _dj._START_APPS_CACHE is not None
+                and (_dj.time.monotonic() - _dj._START_APPS_CACHE[0]) < 300.0
+                and (_START_APPS_STAMP is None or not cur_stamp or _START_APPS_STAMP == cur_stamp)
+            ):
+                return _dj._START_APPS_CACHE[1]
+        disk_hit = _load_start_apps_disk_cache(_dj)
+        if disk_hit is not None:
+            saved_at, disk_items = disk_hit
+            disk_stamp = _START_APPS_DISK_STAMP
+            stamp_changed = bool(disk_stamp and cur_stamp and disk_stamp != cur_stamp)
+            legacy_stale = (disk_stamp is None) and ((_dj.time.time() - saved_at) > 5.0)
+            if not stamp_changed and not legacy_stale:
+                with _dj._START_APPS_LOCK:
+                    _dj._START_APPS_CACHE = (_dj.time.monotonic(), disk_items)
+                    _START_APPS_STAMP = disk_stamp or cur_stamp
+                if (_dj.time.time() - saved_at) > 300.0:
+                    _dj.threading.Thread(target=_get_start_apps, args=(_dj,), kwargs={"force_refresh": True}, daemon=True).start()
+                return disk_items
 
     with _dj._START_APPS_FETCH_LOCK:
+        cur_stamp_in_lock = _current_apps_stamp(_dj)
         with _dj._START_APPS_LOCK:
-            if not force_refresh and _dj._START_APPS_CACHE is not None and (_dj.time.monotonic() - _dj._START_APPS_CACHE[0]) < 300.0:
+            if (
+                not force_refresh
+                and _dj._START_APPS_CACHE is not None
+                and (_dj.time.monotonic() - _dj._START_APPS_CACHE[0]) < 300.0
+                and (_START_APPS_STAMP is None or not cur_stamp_in_lock or _START_APPS_STAMP == cur_stamp_in_lock)
+            ):
                 return _dj._START_APPS_CACHE[1]
 
         items: list[tuple[str, str]] = []
@@ -714,6 +827,12 @@ def _get_start_apps(_dj, force_refresh: bool = False) -> list[tuple[str, str]]:
                 continue
             try:
                 for lnk in root.rglob("*.lnk"):
+                    try:
+                        st_attrs = int(getattr(lnk.stat(), "st_file_attributes", 0) or 0)
+                        if st_attrs & 0x441000:  # Skip OneDrive cloud-only unhydrated placeholders
+                            continue
+                    except Exception:
+                        continue
                     stem = lnk.stem.strip()
                     if stem and stem.lower() not in seen_names:
                         items.append((stem, str(lnk)))
@@ -721,8 +840,11 @@ def _get_start_apps(_dj, force_refresh: bool = False) -> list[tuple[str, str]]:
             except Exception:
                 continue
 
+        if items:
+            _save_start_apps_disk_cache(_dj, items)
         with _dj._START_APPS_LOCK:
             _dj._START_APPS_CACHE = (_dj.time.monotonic(), items)
+            _START_APPS_STAMP = cur_stamp_in_lock
         return items
 
 

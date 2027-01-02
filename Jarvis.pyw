@@ -32,10 +32,7 @@ def launch():
         out = []
         try:
             t0 = time.monotonic()
-            from jarvis_speech import Recognizer
-            decoder = Recognizer()
-            decoder.feed(bytes(2048))
-            out.append("Local speech ready")
+            out.append("Speech: Gemini Live online / typing-only offline (Vosk removed)")
             apps = desktop_jarvis._get_start_apps(force_refresh=True)
             out.append(f"_get_start_apps: {len(apps)} items in {time.monotonic()-t0:.2f}s")
             for q in ("PowerPoint", "Antigravity", "Antigravity IDE", "Spotify"):
@@ -69,25 +66,11 @@ def launch():
         elif not jarvis_config.ensure_api_keys(force=False):
             return
 
-    import threading
     import desktop_jarvis
     import jarvis_hotkeys
     from overlay import Overlay, Session, run_session
 
-    threading.Thread(target=desktop_jarvis._ensure_ocr_worker, daemon=True).start()
-    desktop_jarvis.init_persistent_state()
-    if desktop_jarvis.EXT_BRIDGE.start():
-        print(f"[EXT] Listening on ws://127.0.0.1:{desktop_jarvis.EXT_BRIDGE.port} for Jarvis DOM Bridge extension.", flush=True)
-    if os.getenv("JARVIS_AUTO_MONITOR", "1").strip() != "0":
-        desktop_jarvis.SCREEN_MONITOR.start(
-            desktop_jarvis,
-            auto_skip_ads=True,
-            skip_intros=True,
-            auto_dismiss_popups=True,
-            proactive_alerts=True,
-            poll_seconds=1.5,
-        )
-        print("[MONITOR] Continuous background monitoring ACTIVE (ads, intros, safe popups, alerts, custom rules).", flush=True)
+    desktop_jarvis.init_persistent_state(defer_services=True)
 
     if not args.model:
         args.model = os.getenv("GEMINI_LIVE_MODEL", desktop_jarvis.MODEL).strip() or desktop_jarvis.MODEL
@@ -122,6 +105,8 @@ def launch():
         desktop_jarvis.APP_EXIT.set()
         desktop_jarvis.SCREEN_MONITOR.stop()
         desktop_jarvis.EXT_BRIDGE.stop()
+        desktop_jarvis.clip_hist.HISTORY.stop_monitor()
+        desktop_jarvis.routines.SCHEDULER.stop()
         desktop_jarvis.file_index.INDEX.stop_watcher()
         desktop_jarvis.state_store.STATE.save_now()
         desktop_jarvis._stop_ocr_worker()

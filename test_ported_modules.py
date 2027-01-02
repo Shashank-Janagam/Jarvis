@@ -122,52 +122,13 @@ class PortedModulesTests(unittest.TestCase):
         self.assertTrue(res)
         self.assertEqual(handled, ["mute spotify"])
 
-    def test_offline_vosk_bridge_emits_and_deduplicates(self):
+    def test_vosk_removed_from_jarvis_speech(self):
         import jarvis_speech as js
 
-        emitted = []
-        bridge = js.OfflineVoskBridge(on_command=lambda t: emitted.append(t))
-        bridge._emit("uh")
-        bridge._emit("open")
-        bridge._emit("[unk] [unk]")
-        bridge._emit("[unk] open my driving license [unk]")
-        bridge._emit("open my driving license")
-        self.assertEqual(emitted, ["open my driving license"])
-
-        class _FakeModel:
-            def vosk_model_find_word(self, w):
-                return -1 if w == "zzzzunknown" else 1
-
-        gram = js._build_offline_grammar(_FakeModel(), extra_words=["Infosys Resume", "zzzzunknown"])
-        self.assertIn("infosys", gram)
-        self.assertIn("resume", gram)
-        self.assertIn("notepad", gram)
-        self.assertIn("[unk]", gram)
-        self.assertNotIn("zzzzunknown", gram)
-
-        class _FakeRec:
-            model_name = "vosk-model-small-en-in-0.4"
-            grammar_size = 100
-            def __init__(self, sample_rate=16000, extra_words=()):
-                self._n = 0
-            def feed(self, pcm):
-                self._n += 1
-                return "open notepad" if self._n == 1 else None
-            def flush(self):
-                return None
-
-        heard = []
-        b2 = js.OfflineVoskBridge(on_command=lambda t: heard.append(t))
-        with patch.object(js, "OfflineVoskRecognizer", _FakeRec):
-            self.assertTrue(b2.start())
-            b2.feed_pcm(b"\x00\x00" * 160)
-            import time as _t
-            dl = _t.monotonic() + 1.5
-            while not heard and _t.monotonic() < dl:
-                _t.sleep(0.02)
-            b2.stop()
-        self.assertEqual(heard, ["open notepad"])
-        self.assertEqual(b2.backend, "none")
+        self.assertFalse(hasattr(js, "OfflineVoskBridge"))
+        self.assertFalse(hasattr(js, "OfflineVoskRecognizer"))
+        self.assertFalse(hasattr(js, "MODEL_IN"))
+        self.assertRaises(RuntimeError, js.Recognizer)
 
     def test_items_1_to_5_registered_and_dispatched(self):
         import disk_assistant
@@ -223,6 +184,123 @@ class PortedModulesTests(unittest.TestCase):
 
         # disk_assistant shim reads files cleanly via file_index
         self.assertTrue(callable(disk_assistant.read_file_content))
+
+    def test_doc_maker_reminders_and_hologram(self):
+        import doc_maker
+        import hologram_host
+        import reminders
+
+        names = {t["name"] for t in dj.TOOLS[0]["functionDeclarations"]}
+        for tn in ("create_document", "reminder", "hologram_files"):
+            self.assertIn(tn, names)
+
+        # create_document dispatch
+        with patch.object(doc_maker, "create_document", return_value={"ok": True, "path": "C:/tmp/deck.pptx"}) as m_dm:
+            r_dm, _ = jt._dispatch_tool(dj, "create_document", {"instruction": "3-slide pitch deck", "format_type": "pptx", "open_file": False})
+        self.assertTrue(r_dm["ok"])
+        m_dm.assert_called_once()
+
+        # reminder real persistence roundtrip (set -> list -> snooze -> cancel)
+        with tempfile.TemporaryDirectory() as td:
+            rpath = pathlib.Path(td) / "reminders.json"
+            with patch.object(reminders, "get_reminders_path", return_value=rpath):
+                r_set, _ = jt._dispatch_tool(dj, "reminder", {"action": "set", "task": "Submit report", "when": "in 10 minutes"})
+                self.assertTrue(r_set["ok"])
+                r_list, _ = jt._dispatch_tool(dj, "reminder", {"action": "list"})
+                self.assertTrue(r_list["ok"])
+                self.assertEqual(len(r_list.get("reminders") or []), 1)
+                rid = r_list["reminders"][0]["id"]
+                r_snz, _ = jt._dispatch_tool(dj, "reminder", {"action": "snooze", "id": rid, "seconds": 300})
+                self.assertTrue(r_snz["ok"])
+                r_can, _ = jt._dispatch_tool(dj, "reminder", {"action": "cancel", "id": rid})
+                self.assertTrue(r_can["ok"])
+
+        # hologram_files dispatch (show / next / prev / focus / close)
+        fake_hits = [{"name": "resume.pdf", "path": "C:/docs/resume.pdf", "ext": ".pdf"}]
+        with patch("disk_assistant.search_files", return_value=fake_hits), \
+             patch.object(hologram_host, "show_hologram", return_value=True) as m_sh, \
+             patch.object(hologram_host, "step_hologram", return_value=True) as m_st, \
+             patch.object(hologram_host, "focus_hologram", return_value=True) as m_fo, \
+             patch.object(hologram_host, "close_hologram", return_value=True) as m_cl:
+            r_h, _ = jt._dispatch_tool(dj, "hologram_files", {"action": "show", "file_type": "pdf"})
+            self.assertTrue(r_h["ok"])
+            self.assertEqual(r_h["count"], 1)
+            m_sh.assert_called_once()
+            self.assertTrue(jt._dispatch_tool(dj, "hologram_files", {"action": "next"})[0]["ok"])
+            self.assertTrue(jt._dispatch_tool(dj, "hologram_files", {"action": "prev"})[0]["ok"])
+            m_st.assert_any_call(1)
+            m_st.assert_any_call(-1)
+            self.assertTrue(jt._dispatch_tool(dj, "hologram_files", {"action": "focus", "index": 2})[0]["ok"])
+            m_fo.assert_called_once_with(2)
+            self.assertTrue(jt._dispatch_tool(dj, "hologram_files", {"action": "close"})[0]["ok"])
+            m_cl.assert_called_once()
+
+    def test_disk_assistant_search_uses_limit_and_lists_recents(self):
+        import sqlite3
+        import time as _t
+        import disk_assistant
+        import jarvis_file_index
+
+        with patch.object(jarvis_file_index.INDEX, "search", return_value={"ok": True, "matches": []}) as m_srch:
+            disk_assistant.search_files(query="resume", file_type="pdf", folder="Documents", time_filter="recent", limit=5)
+        m_srch.assert_called_once_with(query="resume", file_types="pdf", folder="Documents", time_filter="", limit=5)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            f_old = td_p / "old.pdf"
+            f_new = td_p / "new.pdf"
+            f_txt = td_p / "note.txt"
+            f_old.write_bytes(b"%PDF-1.4")
+            f_new.write_bytes(b"%PDF-1.4")
+            f_txt.write_text("hi", encoding="utf-8")
+            db_p = td_p / "idx.db"
+            conn = sqlite3.connect(str(db_p))
+            conn.execute(
+                "CREATE TABLE files (path TEXT PRIMARY KEY, name TEXT, stem TEXT, ext TEXT, folder TEXT, size INTEGER, mtime REAL, name_norm TEXT, indexed_at REAL)"
+            )
+            now = _t.time()
+            conn.executemany(
+                "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (str(f_old), "old.pdf", "old", ".pdf", str(td_p), 8, now - 100, "old", now),
+                    (str(f_new), "new.pdf", "new", ".pdf", str(td_p), 8, now - 10, "new", now),
+                    (str(f_txt), "note.txt", "note", ".txt", str(td_p), 2, now, "note", now),
+                ],
+            )
+            conn.commit()
+            conn.close()
+            with patch.object(jarvis_file_index.INDEX, "_db_path", db_p):
+                rec = disk_assistant.search_files(query="", file_type="pdf", time_filter="recent", limit=8)
+        self.assertEqual([r["name"] for r in rec], ["new.pdf", "old.pdf"])
+
+    def test_docx_to_pdf_conversion_via_reportlab_and_word_path(self):
+        import docx
+        import pypdf
+        import file_transform
+
+        with tempfile.TemporaryDirectory() as td:
+            src_docx = pathlib.Path(td) / "sample.docx"
+            d = docx.Document()
+            d.add_heading("Project Report", level=1)
+            d.add_paragraph("Hello world from Jarvis DOCX to PDF.")
+            t = d.add_table(rows=2, cols=2)
+            t.cell(0, 0).text = "Key"
+            t.cell(0, 1).text = "Value"
+            t.cell(1, 0).text = "Status"
+            t.cell(1, 1).text = "OK"
+            d.save(str(src_docx))
+
+            # Force reportlab fallback path to verify fast headless vector PDF conversion works reliably.
+            with patch.object(file_transform, "_convert_word_to_pdf_com", return_value=False):
+                res, _ = jt._dispatch_tool(dj, "transform_and_send_file", {"path": str(src_docx), "target_format": "pdf"})
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["format"], "pdf")
+            self.assertEqual(res["via"], "docx_reportlab")
+            out_p = pathlib.Path(res["output_path"])
+            self.assertTrue(out_p.is_file())
+            self.assertTrue(out_p.read_bytes().startswith(b"%PDF-"))
+            txt = pypdf.PdfReader(str(out_p)).pages[0].extract_text()
+            self.assertIn("Project Report", txt)
 
 
 if __name__ == "__main__":

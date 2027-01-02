@@ -41,12 +41,14 @@ _LIGHT = _Colors("#fcfcfd", "#dcdce1", "#1e1e21", "#56575e", "#888990",
                  "#ebebef", "#b7262f", "#fce7e8", "#e8e8eb")
 
 _STATE_COLORS = {
-    "Listening": "#39c97c", "Watching": "#38bdf8", "Working": "#ecad33",
+    "Listening": "#39c97c", "Connected": "#39c97c", "Watching": "#38bdf8",
+    "Working": "#ecad33", "Connecting": "#f5a623", "Offline": "#898991",
     "Speaking": "#9297fc", "Replying": "#9297fc", "Stopping": "#f47577",
 }
 
 # Segoe Fluent Icons and its Windows 10 counterpart use the same code points.
 _ICONS = {
+    "folder": "\ue838",
     "keyboard": "\ue765", "camera": "\ue722", "stop": "\ue71a", "play": "\ue768",
     "clipboard": "\ue77f", "clock": "\ue823", "bell": "\uea8f",
     "settings": "\ue713", "key": "\ue8d7", "info": "\ue946", "quit": "\ue7e8",

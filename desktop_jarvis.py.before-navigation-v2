@@ -8,7 +8,7 @@ Safety:
   - pyautogui.FAILSAFE = True  -> slam mouse to the top-left corner to abort mouse control.
   - Press Ctrl+C in the terminal to stop anytime.
   - open_app only launches allowlisted apps / safe URLs.
-  - Ask for spoken confirmation before risky actions.
+  - Ask for spoken confirmation before ridesky actions.
 
 Run:
     python desktop_taara.py

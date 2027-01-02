@@ -391,7 +391,7 @@ TOOLS = [
             },
             {
                 "name": "transform_and_send_file",
-                "description": "In-memory file shrinker (under max_kb), converter (PNG/JPG/WEBP/BMP/PDF), PDF page extractor, and optional instant sender/uploader.",
+                "description": "Offline file shrinker (under max_kb), converter (DOCX/DOC/RTF->PDF, PNG/JPG/WEBP/BMP/PDF), PDF page extractor, and optional instant sender/uploader.",
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
@@ -441,6 +441,70 @@ TOOLS = [
                         "query": {"type": "STRING", "description": "Optional app name filter."},
                         "refresh": {"type": "BOOLEAN", "description": "Refresh app cache (default true)."},
                     },
+                },
+            },
+            {
+                "name": "create_document",
+                "description": "Auto Slide & Document Maker: generates styled editable .pptx decks, .docx reports, .pdf docs (needs fpdf2), or .xlsx workbooks from a topic, local file(s), clipboard, or screen, and opens or sends them.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "instruction": {"type": "STRING", "description": "What slides/report/workbook to generate."},
+                        "format_type": {"type": "STRING", "description": "'auto', 'pptx', 'docx', 'pdf', or 'xlsx'."},
+                        "source": {"type": "STRING", "description": "'auto', 'topic', 'file', 'files', 'screen', or 'clipboard'."},
+                        "source_query": {"type": "STRING", "description": "Filename/keywords if building from a local file."},
+                        "source_path": {"type": "STRING", "description": "Exact source path."},
+                        "files": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "2+ filenames/paths to combine."},
+                        "folder": {"type": "STRING", "description": "Optional folder filter."},
+                        "time_filter": {"type": "STRING", "description": "Optional recency filter."},
+                        "include_screen": {"type": "BOOLEAN", "description": "Include active screen content."},
+                        "use_web_search": {"type": "BOOLEAN", "description": "Include web search facts."},
+                        "title": {"type": "STRING", "description": "Optional title."},
+                        "theme": {"type": "STRING", "description": "Optional theme ('auto' default)."},
+                        "slide_count": {"type": "INTEGER", "description": "Optional slide count."},
+                        "tone": {"type": "STRING", "description": "Optional tone."},
+                        "output_dir": {"type": "STRING", "description": "Optional save folder."},
+                        "open_file": {"type": "BOOLEAN", "description": "Open created file when done."},
+                        "send_to": {"type": "STRING", "description": "Optional WhatsApp recipient."},
+                        "app": {"type": "STRING", "description": "Optional destination app."},
+                    },
+                    "required": ["instruction"],
+                },
+            },
+            {
+                "name": "reminder",
+                "description": "Persistent Timers & Work Reminders (reminders.json, soft chime, works online & offline): set, list, cancel, or snooze reminders with natural times ('in 10 minutes', 'at 5:30 PM', 'tomorrow at 9 AM').",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": {"type": "STRING", "description": "'set', 'list', 'cancel', or 'snooze'."},
+                        "task": {"type": "STRING", "description": "Reminder text."},
+                        "when": {"type": "STRING", "description": "Natural time expression."},
+                        "seconds": {"type": "NUMBER", "description": "Optional delay in seconds."},
+                        "id": {"type": "STRING", "description": "Reminder ID for cancel/snooze."},
+                        "query": {"type": "STRING", "description": "Keyword match for cancel/snooze."},
+                        "include_context": {"type": "BOOLEAN", "description": "Save active window/URL snapshot."},
+                        "include_history": {"type": "BOOLEAN", "description": "Include fired/cancelled items in list."},
+                        "cancel_all": {"type": "BOOLEAN", "description": "Cancel all active reminders."},
+                    },
+                    "required": ["action"],
+                },
+            },
+            {
+                "name": "hologram_files",
+                "description": "3D Hologram File View: floats recent/matching files as a frosted scrollable orbital carousel with thumbnails and Open/Read/Send buttons.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": {"type": "STRING", "description": "'show', 'next', 'prev', 'focus', or 'close'."},
+                        "query": {"type": "STRING", "description": "Optional filename/keyword filter."},
+                        "file_type": {"type": "STRING", "description": "Optional type ('pdf', 'ppt', 'word', 'excel', 'image', 'zip')."},
+                        "time_filter": {"type": "STRING", "description": "'recent', 'today', 'yesterday', 'week', or 'month'."},
+                        "folder": {"type": "STRING", "description": "Optional folder filter."},
+                        "index": {"type": "INTEGER", "description": "1-based index for 'focus'."},
+                        "limit": {"type": "INTEGER", "description": "Card count (1..8, default 8)."},
+                    },
+                    "required": ["action"],
                 },
             },
             {
@@ -1056,12 +1120,13 @@ SYSTEM_INSTRUCTION = (
     "SMART RANKING & COMPARISON (ALL SITES — shopping, food, video, travel, cloud): Whenever the user asks for 'best', 'best-selling', 'flagship', 'top rated', 'most reviewed', 'highest', 'cheapest', 'latest', or 'no budget limit', NEVER blindly click index=1 or the first card! First: (1) skip any `Sponsored` / `Ad` / `Promoted` listing unless explicitly asked; (2) use the site's Sort dropdown or filters when available (e.g. Best Sellers, Popularity, Customer Rating, Price: High to Low for flagship/no-budget-limit, Price: Low to High for cheapest, and brand filter); (3) compare visible non-sponsored options by model tier, rating, review count, and price (scroll if needed) and choose the genuinely best match; (4) for dropdowns (banks, sort order, quantity), match exact literal names (use `cdp_select` when CDP Chrome is active). "
     "FAST WEB MODE (CDP): Whenever CDP Chrome/DOM Bridge is connected (indicated by `[CDP CONNECTED]`, or when the user asks for fast Chrome/DOM mode), run 1-6 straightforward Drive-mode web steps directly with `cdp_open`, `cdp_navigate(site=..., query=...)` / `cdp_navigate(url=...)`, `cdp_snapshot`, `cdp_click`, `cdp_type`, `cdp_select`, and `cdp_scroll` (~15-30ms DOM action, zero planner roundtrip). SPECIFIC THEATER / DATE / SEAT-MAP RULE (DRIVE MODE): (1) On showtime pages, click the requested DATE (`tomorrow` -> e.g. `SAT 02 JAN`) FIRST using `cdp_click` (or `press_hotkey(['ctrl', 'f'])` + `type_text(text='SAT 02 JAN', press_enter=True)` if scrolled away) BEFORE searching for the theater. (2) Whenever the user names a specific theater, venue, restaurant, text, or item among multiple options (e.g. `'Cineverse'`, `'AMB'`, `'Prasads'`), NEVER scroll blindly — IMMEDIATELY use **Ctrl+F search FIRST**: `press_hotkey(['ctrl', 'f'])`, then `type_text(text='<name>', press_enter=True)` to jump straight to it (check `'0/0'` vs `'1/N'` in the Find bar; if `'0/0'`, report missing immediately without scrolling!). Use `cdp_click` / `click_ui_element(name='<time>', near='<name>')` on the matching row (fallback: `cdp_scroll(target='<name>')` only if Find bar isn't available). (3) NEVER refuse `<canvas>` seat maps in Drive mode — NEVER say 'I cannot select seats' or 'interactive canvas' or tell the user to pick them manually! Call `click_screen(x, y)` directly on available seats visible in the live frame, click Pay/Proceed, select the requested QR payment option (never complete final real-money payment/OTP), and call `screenshot_and_send` when asked to send the QR code. Reserve `execute_goal(goal=...)` for Background hidden-tab execution or repeated failures. "
     "On normal Chrome, prefer direct search URLs when opening a new search (`amazon.in/s?k=...`, `youtube.com/results?search_query=...`, `flipkart.com/search?q=...`) and Azure Portal's `/` search shortcut instead of deep sidebar scrolling. "
+    "AUTONOMOUS COMPLETION: Never pause mid-task to ask permission for safe intermediate steps (clicking seats, Accept, Skip, Pay/Proceed to reach the QR screen, or Scan QR code). Call `see_screen` if live-screen is paused on a payment summary page so you can read the QR option, and ONLY pause before final real-money payment/OTP/PIN entry. "
     "For a named GitHub repository use watch_github_action(repository='owner/name') to check workflow runs directly. "
     "Pass an exact workflow and branch if the user gave them. Pass contact and exact message to send a note after success. "
     "Use list_watches and stop_watch for one-shot tasks. "
     "CONTINUOUS BACKGROUND MONITORING: Active by default on startup (local, zero cloud cost when idle). Automatically skips video ads/intros, safely dismisses harmless popups ('No thanks', 'Maybe later', 'Reject all', 'Continue watching' — never accepts tracking or clicks buy/delete/login/CAPTCHA), and raises proactive alerts for errors/downloads/session expiry/CAPTCHAs. Manage it with `start_screen_monitor`, `stop_screen_monitor`, `screen_monitor_status`, `skip_ad`, and create persistent screen automation rules (`whenever X appears, notify/click/hotkey/goal Y`) with `add_monitor_rule`, `list_monitor_rules`, and `remove_monitor_rule`. "
     "PERSISTENT MEMORY: Focus ONLY on useful continuity — (1) permanent communication style (`set_communication_style`: language, slang, tone, freedom-to-talk level, reply length, custom notes), (2) meaningful actions from the last 24 hours (auto-pruned), (3) user behavior habits, and (4) explicit lasting user preferences (e.g., preferred bank/browser/contact alias) saved via `remember_fact`. Whenever the user expresses how they want you to speak (e.g., 'talk in Tenglish', 'use slang', 'be more free/friendly', 'keep it formal'), save it immediately with `set_communication_style`. Do NOT save random chatter or temporary facts. Use `list_memories` to inspect and `forget_fact` to remove. Never store passwords, OTPs, card numbers, or API keys. "
-    "10. PORTED UTILITIES: Use `app_audio` for per-app Windows volume/mute/duck_others. Use `smart_snip` to crop thumbnails/QR/popups/windows. Use `smart_write` for rewriting drafts or pasting LeetCode/IDE code atomically (keep `type_text` for verbatim chat/Tenglish). Use `memory_vault` for explicit long-term facts/dues/dates (no passwords/OTPs/keys). Use `recall_screen_history` for past screens (last 60 min), `xray_screen` for live price/deal/repo web checks without switching tabs, `transform_and_send_file` for shrinking/converting/extracting PDF pages + sending, `compare_disk_files` for comparing or answering across 2+ files without opening them, and `list_installed_apps` to verify if an app is installed.\n"
+    "10. PORTED UTILITIES: Use `app_audio` for per-app Windows volume/mute/duck_others. Use `smart_snip` to crop thumbnails/QR/popups/windows. Use `smart_write` for rewriting drafts or pasting LeetCode/IDE code atomically (keep `type_text` for verbatim chat/Tenglish). Use `memory_vault` for explicit long-term facts/dues/dates (no passwords/OTPs/keys). Use `recall_screen_history` for past screens (last 60 min), `xray_screen` for live price/deal/repo web checks without switching tabs, `transform_and_send_file` for shrinking/converting/extracting PDF pages + sending, `compare_disk_files` for comparing or answering across 2+ files without opening them, and `list_installed_apps` to verify if an app is installed. Use `create_document` for generating `.pptx`/`.docx`/`.pdf`/`.xlsx` files, `reminder` for persistent timers/reminders, and `hologram_files` when asked to show recent files in hologram view.\n"
     "LOCAL FILE & CONTENT SEARCH (READ-ONLY): When the user asks to find, open, read, share, or upload a PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, code file, image, or video by name, spoken variant, or content written inside it, call `find_file(query, file_types=..., folder=...)` FIRST. Never guess paths. When the user asked to OPEN a file, call `open_file(path)` immediately on the top match WITHOUT asking a second confirmation (opening a file is read-only and safe — never ask which duplicate folder copy to open!). Only ask the user to confirm/disambiguate when `share_file(...)` or `upload_file(...)` has `ambiguous: true` (multiple distinct files or upload fields closely tie). Use `read_file_snippet(path, query=...)` for questions about a file's content, `open_file(path)` to open it (documents/images/videos in default app, code in editor — never runs executables), `share_file(path, contact, app='whatsapp', caption=...)` to paste and send a verified file/photo/video into a header-verified chat, and `upload_file(path, target=...)` to upload a verified file directly into a web form `<input type='file'>` (GitHub, job portals, Google Forms, Gmail, etc. — uses direct CDP `DOM.setFileInputFiles` on Fast Chrome or auto-fills the Windows `#32770` File Open dialog on standard Chrome/Edge/Brave/Firefox). Never use CF_HDROP paste on web `<input type='file'>` controls, and never read, share, or upload `.env`, keys, or secrets; users manage allowed folders (including Pictures/Videos) in Settings -> Files and folders. "
     "SCREENSHOT & SEND: When the user asks to take a screenshot and send/share it to someone (e.g. 'screenshot this and send to Saiteja'), call `screenshot_and_send(contact=..., mode='full'|'window'|'region', caption=...)` — it captures the screenshot FIRST before switching apps, saves it inside the allowed 'Jarvis Screenshots' folder, verifies the recipient chat header, pastes it, and sends. Omit `contact` to save & copy to clipboard only. "
     "LOCATION LINKS: When the user asks to send/share a map or location link for a place (e.g. 'send Charminar location link to Mummy'), NEVER search local files for screenshots and NEVER refuse — send `https://www.google.com/maps/search/?api=1&query=<URL-encoded+Place>` directly via `send_chat_message`. "
@@ -3689,6 +3754,22 @@ def report_network_sample(
 def is_network_slow() -> bool:
     with _NET_LOCK:
         return _NET_SLOW
+
+
+_LIVE_CONNECTED = False
+_LIVE_OFFLINE = False
+
+
+def is_live_connected() -> bool:
+    return bool(_LIVE_CONNECTED)
+
+
+def get_connection_state() -> str:
+    if _LIVE_CONNECTED:
+        return "Connected"
+    if _LIVE_OFFLINE:
+        return "Offline"
+    return "Connecting"
 
 
 def get_network_status() -> tuple[bool, int | None, str]:
@@ -7183,8 +7264,12 @@ def _guard_turn_tool_call(
     turn_media_state: set[str] | None = None,
     turn_closed_tabs: set[str] | None = None,
     batch_ui_mutated: bool = False,
+    turn_ui_cache: dict | None = None,
 ) -> dict | None:
     """Return a short-circuit result dict if a tool call is redundant/looping, else None."""
+    ui_cached = _tools_mod.check_turn_ui_cache(str(name), args, turn_ui_cache, _active_window_title()) if turn_ui_cache is not None else None
+    if ui_cached is not None:
+        return ui_cached
     sig = (str(name), json.dumps(args or {}, sort_keys=True, ensure_ascii=False))
     if name == "click_tag" and batch_ui_mutated:
         return {
@@ -7386,7 +7471,9 @@ def _build_live_tools(raw_tools: list[dict]) -> list[dict]:
 
 
 async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, on_reply=None, mic_muted=lambda: False):
-    global _ACTIVE_PLAYER, _LIVE_KEY_CURSOR
+    global _ACTIVE_PLAYER, _LIVE_KEY_CURSOR, _LIVE_CONNECTED, _LIVE_OFFLINE
+    _LIVE_CONNECTED = False
+    _LIVE_OFFLINE = False
     APP_EXIT.clear()
     reset_network_status()
     rt_prefs = state_store.STATE.get_runtime_prefs() if state_store.STATE.is_enabled() else {}
@@ -7399,7 +7486,6 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
         if custom_instr
         else SYSTEM_INSTRUCTION
     )
-    threading.Thread(target=_get_start_apps, daemon=True).start()
     keys = load_gemini_keys()
     print(f"[KEYS] Loaded {len(keys)} Gemini/Google API key(s) for rotation.", flush=True)
     dec_lbl = " -> ".join(decisions.get_decision_models()) if decisions.is_enabled() else "off"
@@ -7411,7 +7497,6 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
     except Exception:
         groq_lbl = "off"
     print(f"[MODELS] live={model} | decision={dec_lbl} | canvas={can_lbl} | planner={' -> '.join(_get_planner_models())} | fast={' -> '.join(_get_fast_models())} | groq={groq_lbl}", flush=True)
-    threading.Thread(target=prewarm_api_connections, daemon=True).start()
     ws_base = (
         "wss://generativelanguage.googleapis.com/ws/"
         "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -7444,14 +7529,6 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
         callback=mic_callback,
     )
     mic_stream.start()
-
-    if not _OCR_READY:
-        threading.Thread(target=_ensure_ocr_worker, daemon=True).start()
-    try:
-        import screen_recall as _sr_mod
-        _sr_mod.start_recorder(app_exit_event=APP_EXIT)
-    except Exception:
-        pass
     mode_label = f"live-screen @ {get_live_fps():g} FPS" if live_screen else "on-demand screenshots"
     print(f"Starting Desktop Jarvis ({model}, voice={active_voice}, speed={get_spoken_speed():g}x, vision={mode_label})...")
     print("Headphones recommended! Slam mouse to top-left corner = failsafe. Ctrl+C to quit.\n")
@@ -7518,6 +7595,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 gws = None
                 auth_failures = 0
                 last_auth_err = ""
+                saw_net_err = False
                 for idx, api_key in enumerate(ordered_keys):
                     orig_num = ((key_start_idx + idx) % len(keys)) + 1
                     ws_url = f"{ws_base}?key={api_key}"
@@ -7554,6 +7632,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                             auth_failures += 1
                             last_auth_err = str(exc)
                         if _is_network_down_err(exc_low):
+                            saw_net_err = True
                             print(f"[OFFLINE] Network unavailable ({exc}).", flush=True)
                             break
                         if idx + 1 < len(ordered_keys):
@@ -7569,6 +7648,8 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                             f"Gemini rejected your API key(s): {last_auth_err or 'Authentication failed'}"
                         )
                     if not await asyncio.to_thread(_offline_net_reachable):
+                        if _DEFERRED_BOOT_ENABLED:
+                            _start_deferred_services_once(on_reply=on_reply, delay_s=0.05)
                         await _run_offline_session_async(mic_queue, mic_muted=mic_muted, on_reply=on_reply)
                         retry_delay = 0.8
                         continue
@@ -7576,47 +7657,15 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                         key_start_idx = (key_start_idx + 1) % len(keys)
                         _LIVE_KEY_CURSOR = key_start_idx
                     await asyncio.sleep(retry_delay)
-                    retry_delay = min(8.0, retry_delay * 1.5)
+                    retry_delay = min(4.0 if saw_net_err else 8.0, retry_delay * 1.5)
                     continue
 
                 session_start = time.monotonic()
-                if reconnect_count == 0:
-                    print("Connected! Start speaking (e.g., 'Open Notepad', 'What is on my screen?', 'Open YouTube').\n")
-                    saved_ctx = state_store.STATE.build_startup_context() if state_store.STATE.is_enabled() else ""
-                    if saved_ctx:
-                        try:
-                            await gws.send(json.dumps({
-                                "clientContent": {
-                                    "turns": [{"role": "user", "parts": [{"text": saved_ctx}]}],
-                                    "turnComplete": False,
-                                }
-                            }))
-                        except Exception:
-                            pass
-                    if EXT_BRIDGE.is_connected():
-                        print(f"[DOM] Standard Chrome extension CONNECTED on 127.0.0.1:{EXT_BRIDGE.port} — direct DOM mode ACTIVE.", flush=True)
-                        try:
-                            await gws.send(json.dumps({
-                                "clientContent": {
-                                    "turns": [{"role": "user", "parts": [{"text": "[CDP CONNECTED] Standard Chrome extension DOM bridge is active. Prefer cdp_navigate, cdp_snapshot, cdp_click, cdp_type, cdp_select, and cdp_scroll directly on the user's standard Chrome tabs."}]}],
-                                    "turnComplete": False,
-                                }
-                            }))
-                        except Exception:
-                            pass
-                    elif await asyncio.to_thread(cdp.cdp.is_connected, cdp.DEFAULT_PORT, 0.20):
-                        print(f"[DOM] Fast Chrome CDP connected on 127.0.0.1:{cdp.DEFAULT_PORT} — direct DOM mode ACTIVE.", flush=True)
-                        try:
-                            await gws.send(json.dumps({
-                                "clientContent": {
-                                    "turns": [{"role": "user", "parts": [{"text": "[CDP CONNECTED] Fast Chrome CDP is running. Prefer cdp_navigate, cdp_snapshot, cdp_click, cdp_type, cdp_select, and cdp_scroll for web tasks."}]}],
-                                    "turnComplete": False,
-                                }
-                            }))
-                        except Exception:
-                            pass
-                    else:
-                        print(f"[DOM] Extension bridge listening on 127.0.0.1:{EXT_BRIDGE.port} — load chrome_extension/ in Chrome (or run 'Launch Fast Chrome.bat') for direct DOM mode.", flush=True)
+                _LIVE_CONNECTED = True
+                _LIVE_OFFLINE = False
+                send_init_ctx = reconnect_count == 0
+                if send_init_ctx:
+                    print("Connected! Start speaking (e.g., 'Open Notepad', 'What is on my screen?', 'Open YouTube').\n", flush=True)
                 else:
                     print("[WS] Reconnected to Gemini Live seamlessly — restoring session state.\n", flush=True)
                     state_lines = [
@@ -7659,6 +7708,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 turn_opened_apps: set[str] = set()
                 turn_closed_windows: set[str] = set()
                 turn_closed_tabs: set[str] = set()
+                turn_ui_cache: dict = {}
                 turn_media_state: set[str] = set()
                 turn_failed_sigs: set[tuple[str, str]] = set()
                 turn_nav_blocked_reason: str | None = None
@@ -7677,6 +7727,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 video_order = asyncio.Lock()
                 result_epoch = 0
                 reply_chunks: list[str] = []
+                last_vis_reply = ""
                 turn_flushed = False
                 recent_replies: list[tuple[str, float]] = []
                 disconnect_reason = ""
@@ -7707,42 +7758,57 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     return False
 
                 def _emit_chunk_or_buffer(chunk: str):
-                    nonlocal turn_flushed
+                    nonlocal turn_flushed, last_vis_reply
                     reply_chunks.append(chunk)
                     cur_text = "".join(reply_chunks)
-                    cur_norm = " ".join(cur_text.split()).lower()
-                    if turn_flushed:
-                        print(f"[JARVIS] {chunk}", flush=True)
-                        if on_reply is not None:
-                            on_reply(cur_text, False)
+                    _, visible_text = _tools_mod.dedupe_reply_sentences(
+                        cur_text, recent_replies, stream_started=turn_flushed
+                    )
+                    if not visible_text:
                         return
-                    if _is_dup_reply(cur_norm):
+                    vis_norm = " ".join(visible_text.split()).lower()
+                    if turn_flushed:
+                        if visible_text == last_vis_reply or len(visible_text) < len(last_vis_reply):
+                            return
+                        last_vis_reply = visible_text
+                        if chunk:
+                            print(f"[JARVIS] {chunk}", flush=True)
+                        if on_reply is not None:
+                            on_reply(visible_text, False)
+                        return
+                    if _is_dup_reply(vis_norm):
                         return
                     turn_flushed = True
-                    print(f"[JARVIS] {cur_text}", flush=True)
+                    last_vis_reply = visible_text
+                    print(f"[JARVIS] {visible_text}", flush=True)
                     if on_reply is not None:
-                        on_reply(cur_text, False)
+                        on_reply(visible_text, False)
 
                 def _finish_reply_turn():
-                    nonlocal turn_flushed, recent_replies
+                    nonlocal turn_flushed, recent_replies, last_vis_reply
                     if not reply_chunks:
                         turn_flushed = False
+                        last_vis_reply = ""
                         return
                     cur_text = "".join(reply_chunks)
-                    cur_norm = " ".join(cur_text.split()).lower()
+                    _, final_vis = _tools_mod.dedupe_reply_sentences(
+                        cur_text, recent_replies, is_final=True, stream_started=turn_flushed
+                    )
+                    cur_norm = " ".join(final_vis.split()).lower()
                     now_t = time.monotonic()
-                    is_dup = not turn_flushed and _is_dup_reply(cur_norm)
+                    is_dup = not final_vis or (not turn_flushed and _is_dup_reply(cur_norm))
                     if not is_dup:
                         if not turn_flushed:
-                            print(f"[JARVIS] {cur_text}", flush=True)
+                            print(f"[JARVIS] {final_vis}", flush=True)
                         if on_reply is not None:
-                            on_reply(cur_text, True)
+                            on_reply(final_vis, True)
                         if cur_norm:
                             recent_replies.append((cur_norm, now_t))
                             if len(recent_replies) > 8:
                                 recent_replies = recent_replies[-8:]
-                            _record_session_line("JARVIS", cur_text)
+                            _record_session_line("JARVIS", final_vis)
                     reply_chunks.clear()
+                    last_vis_reply = ""
                     turn_flushed = False
 
                 _READ_ONLY_TOOLS = frozenset({"list_open_windows", "list_ui_elements", "see_screen",
@@ -7790,6 +7856,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     turn_opened_apps.clear()
                     turn_closed_windows.clear()
                     turn_closed_tabs.clear()
+                    turn_ui_cache.clear()
                     turn_media_state.clear()
                     turn_failed_sigs.clear()
                     turn_user_text = ""
@@ -7799,8 +7866,14 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     model_turn_done = True
                     turn_nav_blocked_reason = None
                     reply_chunks.clear()
+                    last_vis_reply = ""
                     turn_flushed = False
                     player.clear()
+                    if on_reply is not None:
+                        try:
+                            on_reply("", True)
+                        except Exception:
+                            pass
                     cancelled_n = 0
                     for t in list(tool_tasks):
                         if not t.done():
@@ -7848,6 +7921,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     turn_opened_apps.clear()
                     turn_closed_windows.clear()
                     turn_closed_tabs.clear()
+                    turn_ui_cache.clear()
                     turn_media_state.clear()
                     turn_failed_sigs.clear()
                     turn_nav_blocked_reason = None
@@ -7927,7 +8001,11 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 return
                     if tool_lock.locked() or tool_tasks or (not model_turn_done and (attempted or early_stop.is_set())):
                         return
-                    inst = _local_instant_command(parts) if local else None
+                    inst = _local_instant_command(parts) if (local and "[unk]" not in prefix.lower()) else None
+                    if inst is not None:
+                        _inst_words = _normalize_early_text(prefix).split()
+                        if len(_inst_words) < 2:
+                            inst = None
                     if inst is not None:
                         t_name, t_args, action_key = inst
                         if (time.monotonic() - early_fired_targets.get(action_key, -10.0)) >= 2.5:
@@ -8154,6 +8232,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     turn_media_state=turn_media_state,
                                     turn_closed_tabs=turn_closed_tabs,
                                     batch_ui_mutated=batch_ui_mutated,
+                                    turn_ui_cache=turn_ui_cache,
                                 )
                                 if blocked is not None:
                                     answered_idxs.add(fc_idx)
@@ -8179,7 +8258,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                         tool_timeout = max(30.0, min(1800.0, float(os.getenv("DESKTOP_GOAL_TIMEOUT", "300").strip() or "300")))
                                     except ValueError:
                                         tool_timeout = 300.0
-                                elif name == "send_chat_message":
+                                elif name in ("send_chat_message", "screenshot_and_send"):
                                     tool_timeout = 20.0
                                 elif name == "delete_chat_message":
                                     try:
@@ -8200,6 +8279,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                         asyncio.to_thread(run_tool, name, args),
                                         timeout=tool_timeout,
                                     )
+                                    _tools_mod.record_turn_ui_cache(str(name), args, res, img_b64, turn_ui_cache)
                                     if img_b64:
                                         pending_images.append(img_b64)
                                 except asyncio.TimeoutError:
@@ -8477,7 +8557,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 early_stop.set()
                                 fcs = tc.get("functionCalls") or []
                                 is_quit_tc = any(fc.get("name") == "quit_jarvis" for fc in fcs)
-                                if not is_quit_tc and killed_user_turn_seq is not None and user_turn_seq == killed_user_turn_seq:
+                                if not is_quit_tc and (kill_mute_turn or (killed_user_turn_seq is not None and user_turn_seq == killed_user_turn_seq)):
                                     c_resps = [
                                         {
                                             "id": fc.get("id"),
@@ -8525,7 +8605,12 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 local_first = False
                                 early_stop.set()
                                 player.clear()
-                                _finish_reply_turn()
+                                if not kill_mute_turn:
+                                    _finish_reply_turn()
+                                else:
+                                    reply_chunks.clear()
+                                    last_vis_reply = ""
+                                    turn_flushed = False
                                 model_turn_done = True
 
                             in_tx = (sc.get("inputTranscription") or {}).get("text")
@@ -8537,6 +8622,9 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     is_fresh_after_kill = killed_user_turn_seq is not None and (now_tx - killed_mono) >= 0.4
                                     if is_fresh_after_kill:
                                         killed_user_turn_seq = None
+                                        kill_mute_turn = False
+                                    elif killed_user_turn_seq is None:
+                                        kill_mute_turn = False
                                     if not local_first and (
                                         is_fresh_after_kill
                                         or (not tool_lock.locked() and (model_turn_done or now_tx - last_in_tx_ts > 2.5))
@@ -8551,7 +8639,6 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     last_in_tx_ts = now_tx
                                     model_turn_done = False
                                 if in_tx.strip():
-                                    kill_mute_turn = False
                                     turn_user_text = (f"{turn_user_text} {in_tx.strip()}").strip()[-600:]
                                 import re as _re_tx
                                 if not tool_lock.locked():
@@ -8608,14 +8695,17 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     _emit_chunk_or_buffer(out_tx)
 
                             if sc.get("turnComplete"):
-                                kill_mute_turn = False
                                 if GOAL_ACTIVE.is_set():
                                     flush_goal_steer(force=True)
                                 local_first = False
                                 local_speech.push(None, True)
                                 early_stop.set()
                                 model_turn_done = True
-                                if reply_chunks:
+                                if kill_mute_turn:
+                                    reply_chunks.clear()
+                                    last_vis_reply = ""
+                                    turn_flushed = False
+                                elif reply_chunks:
                                     _finish_reply_turn()
                     except websockets.exceptions.ConnectionClosed as exc:
                         disconnect_reason = str(exc)
@@ -8797,7 +8887,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
 
                 async def send_user_text():
                     global _LAST_MEDIA_INTENT, _LAST_SCROLL_INTENT, _LAST_SCROLL_INTENT_TS
-                    nonlocal local_first, turn_user_text, model_turn_done, last_in_tx_ts, killed_user_turn_seq, user_turn_seq
+                    nonlocal local_first, turn_user_text, model_turn_done, last_in_tx_ts, killed_user_turn_seq, user_turn_seq, kill_mute_turn
                     import re as _re_typed
                     try:
                         while not APP_EXIT.is_set():
@@ -8813,6 +8903,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 player.clear()
                                 early_stop.set()
                                 killed_user_turn_seq = None
+                                kill_mute_turn = False
                                 if not GOAL_ACTIVE.is_set() and not _is_cancel_utterance(clean_t):
                                     GOAL_CANCEL.clear()
                                 if not tool_lock.locked():
@@ -8900,6 +8991,39 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     except asyncio.CancelledError:
                         return
 
+                async def _send_initial_context():
+                    try:
+                        saved_ctx = state_store.STATE.build_startup_context() if state_store.STATE.is_enabled() else ""
+                        if saved_ctx:
+                            await ws_send(json.dumps({
+                                "clientContent": {
+                                    "turns": [{"role": "user", "parts": [{"text": saved_ctx}]}],
+                                    "turnComplete": False,
+                                }
+                            }))
+                        if EXT_BRIDGE.is_connected():
+                            print(f"[DOM] Standard Chrome extension CONNECTED on 127.0.0.1:{EXT_BRIDGE.port} — direct DOM mode ACTIVE.", flush=True)
+                            await ws_send(json.dumps({
+                                "clientContent": {
+                                    "turns": [{"role": "user", "parts": [{"text": "[CDP CONNECTED] Standard Chrome extension DOM bridge is active. Prefer cdp_navigate, cdp_snapshot, cdp_click, cdp_type, cdp_select, and cdp_scroll directly on the user's standard Chrome tabs."}]}],
+                                    "turnComplete": False,
+                                }
+                            }))
+                        elif await asyncio.to_thread(cdp.cdp.is_connected, cdp.DEFAULT_PORT, 0.20):
+                            print(f"[DOM] Fast Chrome CDP connected on 127.0.0.1:{cdp.DEFAULT_PORT} — direct DOM mode ACTIVE.", flush=True)
+                            await ws_send(json.dumps({
+                                "clientContent": {
+                                    "turns": [{"role": "user", "parts": [{"text": "[CDP CONNECTED] Fast Chrome CDP is running. Prefer cdp_navigate, cdp_snapshot, cdp_click, cdp_type, cdp_select, and cdp_scroll for web tasks."}]}],
+                                    "turnComplete": False,
+                                }
+                            }))
+                        else:
+                            print(f"[DOM] Extension bridge starting on 127.0.0.1:{EXT_BRIDGE.port} — load chrome_extension/ in Chrome (or run 'Launch Fast Chrome.bat') for direct DOM mode.", flush=True)
+                    except asyncio.CancelledError:
+                        return
+                    except Exception:
+                        pass
+
                 tasks = [
                     asyncio.create_task(local_speech.listen(lambda text: consider_prefix([text], local=True))),
                     asyncio.create_task(send_mic()),
@@ -8908,6 +9032,9 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     asyncio.create_task(monitor_network()),
                     asyncio.create_task(sync_mode()),
                 ]
+                ctx_task = asyncio.create_task(_send_initial_context()) if send_init_ctx else None
+                if _DEFERRED_BOOT_ENABLED:
+                    _start_deferred_services_once(on_reply=on_reply, delay_s=0.15)
                 if live_screen:
                     tasks.append(asyncio.create_task(stream_screen()))
 
@@ -8924,19 +9051,22 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     early_stop.set()
                     early_bare_stop.set()
                     local_speech = None
+                    if ctx_task is not None and not ctx_task.done():
+                        ctx_task.cancel()
                     for t in tasks:
                         if not t.done():
                             t.cancel()
                     for t in list(tool_tasks):
                         if not t.done():
                             t.cancel()
-                    await asyncio.gather(*tasks, *tool_tasks, return_exceptions=True)
+                    await asyncio.gather(*tasks, *tool_tasks, *([ctx_task] if ctx_task is not None else []), return_exceptions=True)
 
+            _LIVE_CONNECTED = False
             if APP_EXIT.is_set():
                 break
             player.clear()
             uptime = time.monotonic() - session_start
-            retry_delay = 0.8 if uptime > 15.0 else min(8.0, retry_delay * 1.5)
+            retry_delay = 0.8 if uptime > 15.0 else min(4.0, retry_delay * 1.5)
             if uptime < 15.0 and len(keys) > 1:
                 key_start_idx = (key_start_idx + 1) % len(keys)
             reconnect_count += 1
@@ -8949,6 +9079,8 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 print(f"\n[WS] Session interrupted{reason_note}; reconnecting in {retry_delay:.1f}s...", flush=True)
                 await asyncio.sleep(retry_delay)
     finally:
+        _LIVE_CONNECTED = False
+        _LIVE_OFFLINE = False
         mic_stream.stop()
         mic_stream.close()
         player.stop()
@@ -8964,7 +9096,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
 def _offline_run_tool_adapter(tool_name: str, args: dict) -> tuple[dict, str | None]:
     """Map offline_commands tool names cleanly onto this repo's registered tools."""
     if tool_name == "find_disk_files":
-        r_f, img_f = run_tool("find_file", {"query": str(args.get("query") or ""), "max_results": 8})
+        r_f, img_f = run_tool("find_file", {"query": str(args.get("query") or ""), "limit": 8})
         if args.get("open_first") and isinstance(r_f, dict):
             ms = r_f.get("matches") or []
             if ms and ms[0].get("path"):
@@ -9004,50 +9136,56 @@ def _offline_net_reachable(timeout: float = 0.8) -> bool:
 
 
 async def _run_offline_session_async(mic_queue, mic_muted=lambda: False, on_reply=None) -> bool:
-    """Stay cleanly in offline mode (typed + local voice) until Gemini Live becomes reachable again."""
+    """Stay cleanly in offline mode (typed only) until Gemini Live becomes reachable again."""
+    global _LIVE_CONNECTED, _LIVE_OFFLINE
+    _LIVE_CONNECTED = False
+    _LIVE_OFFLINE = True
     try:
-        import offline_commands as _off_mod
-    except Exception as exc:
-        print(f"[OFFLINE] offline_commands unavailable: {exc}", flush=True)
-        await asyncio.sleep(2.0)
+        try:
+            import offline_commands as _off_mod
+        except Exception as exc:
+            print(f"[OFFLINE] offline_commands unavailable: {exc}", flush=True)
+            await asyncio.sleep(2.0)
+            return False
+
+        def _off_status(msg: str, persist: bool = False, **_kw) -> None:
+            print(msg, flush=True)
+            if callable(on_reply) and msg:
+                try:
+                    on_reply(msg, True)
+                except Exception:
+                    pass
+
+        _off_status("[OFFLINE] No internet — offline mode active (typing only). Waiting to reconnect...")
+        last_net_check = 0.0
+        while not APP_EXIT.is_set():
+            # Discard stale mic audio while offline so the queue is clean on reconnect.
+            while not mic_queue.empty():
+                try:
+                    mic_queue.get_nowait()
+                except Exception:
+                    break
+            for txt_off in _drain_user_text():
+                clean_off = " ".join(str(txt_off or "").split())
+                if not clean_off:
+                    continue
+                print(f"[OFFLINE CHAT] {clean_off}", flush=True)
+                await asyncio.to_thread(
+                    _off_mod.handle_offline_command,
+                    clean_off,
+                    run_tool_fn=_offline_run_tool_adapter,
+                    status_cb=_off_status,
+                )
+            now_m = time.monotonic()
+            if (now_m - last_net_check) >= 2.0:
+                last_net_check = now_m
+                if await asyncio.to_thread(_offline_net_reachable, 0.8):
+                    _off_status("[OFFLINE] Internet restored — reconnecting to Gemini Live...")
+                    return True
+            await asyncio.sleep(0.08)
         return False
-
-    def _off_status(msg: str, persist: bool = False, **_kw) -> None:
-        print(msg, flush=True)
-        if callable(on_reply) and msg:
-            try:
-                on_reply(msg, True)
-            except Exception:
-                pass
-
-    _off_status("[OFFLINE] No internet — offline mode active (typing only). Waiting to reconnect...")
-    last_net_check = 0.0
-    while not APP_EXIT.is_set():
-        # Discard stale mic audio while offline so the queue is clean on reconnect.
-        while not mic_queue.empty():
-            try:
-                mic_queue.get_nowait()
-            except Exception:
-                break
-        for txt_off in _drain_user_text():
-            clean_off = " ".join(str(txt_off or "").split())
-            if not clean_off:
-                continue
-            print(f"[OFFLINE CHAT] {clean_off}", flush=True)
-            await asyncio.to_thread(
-                _off_mod.handle_offline_command,
-                clean_off,
-                run_tool_fn=_offline_run_tool_adapter,
-                status_cb=_off_status,
-            )
-        now_m = time.monotonic()
-        if (now_m - last_net_check) >= 2.0:
-            last_net_check = now_m
-            if await asyncio.to_thread(_offline_net_reachable, 0.8):
-                _off_status("[OFFLINE] Internet restored — reconnecting to Gemini Live...")
-                return True
-        await asyncio.sleep(0.08)
-    return False
+    finally:
+        _LIVE_OFFLINE = False
 
 
 def _run_offline_fallback_until_online(wait_seconds: float) -> None:
@@ -9072,8 +9210,140 @@ def _run_offline_fallback_until_online(wait_seconds: float) -> None:
         time.sleep(0.15)
 
 
-def init_persistent_state(path=None, start_file_index: bool | None = None) -> dict:
+_DEFERRED_SERVICES_LOCK = threading.Lock()
+_DEFERRED_SERVICES_STARTED = False
+_DEFERRED_BOOT_ENABLED = False
+_DEFERRED_DB_PATH = None
+_DEFERRED_START_IDX = False
+
+
+def _start_index_and_bg_helpers() -> None:
+    """Start heavy file index, watcher, embeddings, clipboard monitor, and optional routines."""
+    if not file_index.INDEX.is_enabled():
+        file_index.INDEX.enable(
+            db_path=_DEFERRED_DB_PATH,
+            allowed_folders=state_store.STATE.get_allowed_folders(),
+            on_folders_change=state_store.STATE.set_allowed_folders,
+        )
+
+    def _index_ocr_image(img) -> str | None:
+        lines = _ocr_extract_lines(img=img, timeout=4.0)
+        if not lines and not _OCR_READY:
+            return None
+        return "\n".join(str(ln.get("t") or "").strip() for ln in lines if str(ln.get("t") or "").strip())
+
+    file_index.INDEX.set_ocr_fn(_index_ocr_image)
+    file_index.INDEX.set_embedding_keys_fn(load_gemini_keys)
+    file_index.INDEX.start_watcher()
+    file_index.INDEX.scan_async()
+    file_index.INDEX.index_embeddings_async(max_items=60)
+    clip_hist.HISTORY.enable()
+    clip_hist.HISTORY.start_monitor()
+
+    def _on_rem(rem: dict):
+        _emit_watch_notice(f"Reminder: {rem.get('text', '')}")
+
+    def _run_routine(rt: dict):
+        msgs: list[str] = [f"Routine '{rt.get('name', '')}'"]
+        for st in (rt.get("steps") or []):
+            verb, _, arg = str(st).partition(":")
+            v, a = verb.strip().lower(), arg.strip()
+            if v == "open_app" and a:
+                _dispatch_tool("open_app", {"name": a})
+                msgs.append(f"opened {a}")
+            elif v == "notify" and a:
+                msgs.append(a)
+            elif v == "summarize_notifications":
+                msgs.append(analyze_notifications_now(limit=10, only_important=True).get("summary", ""))
+            elif v == "system_status":
+                st_d = sys_ctrl.get_system_status()
+                msgs.append(f"battery {st_d.get('battery_percent')}%, RAM {st_d.get('ram_percent')}%")
+            elif v == "apply_layout" and a:
+                sys_ctrl.window_layout("apply", a)
+                msgs.append(f"applied layout {a}")
+        _emit_watch_notice(" | ".join(m for m in msgs if m))
+
+    if os.getenv("JARVIS_ENABLE_ROUTINES", "0").strip() == "1":
+        routines.SCHEDULER.enable()
+        routines.SCHEDULER.set_callbacks(on_reminder=_on_rem, on_routine=_run_routine)
+        routines.SCHEDULER.start()
+
+
+def _start_deferred_services_once(on_reply=None, delay_s: float = 0.15) -> bool:
+    """Start non-essential services in the background after mic listening/Live connect begins."""
+    global _DEFERRED_SERVICES_STARTED
+    with _DEFERRED_SERVICES_LOCK:
+        if _DEFERRED_SERVICES_STARTED:
+            return False
+        _DEFERRED_SERVICES_STARTED = True
+
+    def _boot():
+        if delay_s > 0:
+            APP_EXIT.wait(delay_s)
+        if APP_EXIT.is_set():
+            return
+        if EXT_BRIDGE.start():
+            print(f"[EXT] Listening on ws://127.0.0.1:{EXT_BRIDGE.port} for Jarvis DOM Bridge extension.", flush=True)
+            print(f"[EXT] Pairing token file: {EXT_BRIDGE.token_path} (paste once into Jarvis DOM Bridge popup).", flush=True)
+        if _DEFERRED_START_IDX:
+            try:
+                _start_index_and_bg_helpers()
+            except Exception as exc:
+                print(f"[BOOT] Background index/services warning: {exc}", flush=True)
+        if os.getenv("JARVIS_AUTO_MONITOR", "1").strip() != "0" and state_store.STATE.is_enabled():
+            mp = state_store.STATE.get_monitor_prefs()
+            if mp.get("enabled", True):
+                SCREEN_MONITOR.start(
+                    sys.modules[__name__],
+                    auto_skip_ads=mp["auto_skip_ads"],
+                    skip_intros=mp["skip_intros"],
+                    auto_dismiss_popups=mp["auto_dismiss_popups"],
+                    proactive_alerts=mp["proactive_alerts"],
+                    poll_seconds=0.6,
+                )
+                print("[MONITOR] Continuous background monitoring ACTIVE (restored saved settings).", flush=True)
+            else:
+                print("[MONITOR] Continuous background monitoring is turned OFF (saved preference).", flush=True)
+        try:
+            import screen_recall as _sr_mod
+            _sr_mod.start_recorder(app_exit_event=APP_EXIT)
+        except Exception:
+            pass
+
+        def _reminder_poll_loop() -> None:
+            try:
+                import reminders as _rem_mod
+            except Exception:
+                return
+            while not APP_EXIT.is_set():
+                try:
+                    for due_r in (_rem_mod.pop_due_reminders() or []):
+                        msg_r = f"[REMINDER] {due_r.get('task', '')}"
+                        if due_r.get("missed_by"):
+                            msg_r += f" (overdue by {due_r['missed_by']})"
+                        print(msg_r, flush=True)
+                        if callable(on_reply):
+                            try:
+                                on_reply(msg_r, True)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                APP_EXIT.wait(1.5)
+
+        threading.Thread(target=_reminder_poll_loop, name="ReminderPoller", daemon=True).start()
+        if not _OCR_READY:
+            threading.Thread(target=_ensure_ocr_worker, daemon=True).start()
+        threading.Thread(target=prewarm_api_connections, daemon=True).start()
+        threading.Thread(target=_get_start_apps, daemon=True).start()
+
+    threading.Thread(target=_boot, name="DeferredServices", daemon=True).start()
+    return True
+
+
+def init_persistent_state(path=None, start_file_index: bool | None = None, defer_services: bool = False) -> dict:
     """Enable disk persistence and restore rules, routes, watch memory, and allowed file index folders."""
+    global _DEFERRED_DB_PATH, _DEFERRED_START_IDX, _DEFERRED_BOOT_ENABLED
     snap = state_store.STATE.enable(path=path)
     SCREEN_MONITOR.set_on_rules_change(state_store.STATE.set_monitor_rules)
     nav.set_route_change_callback(state_store.STATE.set_routes)
@@ -9095,57 +9365,24 @@ def init_persistent_state(path=None, start_file_index: bool | None = None) -> di
         _WATCH_MEMORY.update(state_store.STATE.get_watch_memory())
     p = state_store.STATE.path()
     db_path = pathlib.Path(p).with_name("file_index.db") if p is not None else None
-    file_index.INDEX.enable(
-        db_path=db_path,
-        allowed_folders=state_store.STATE.get_allowed_folders(),
-        on_folders_change=state_store.STATE.set_allowed_folders,
-    )
     should_start_idx = (path is None) if start_file_index is None else bool(start_file_index)
-    if should_start_idx:
-        def _index_ocr_image(img) -> str | None:
-            lines = _ocr_extract_lines(img=img, timeout=4.0)
-            if not lines and not _OCR_READY:
-                return None
-            return "\n".join(str(ln.get("t") or "").strip() for ln in lines if str(ln.get("t") or "").strip())
-
-        file_index.INDEX.set_ocr_fn(_index_ocr_image)
-        file_index.INDEX.set_embedding_keys_fn(load_gemini_keys)
-        file_index.INDEX.start_watcher()
-        file_index.INDEX.scan_async()
-        file_index.INDEX.index_embeddings_async(max_items=60)
-        clip_hist.HISTORY.enable()
-        clip_hist.HISTORY.start_monitor()
-        def _on_rem(rem: dict):
-            _emit_watch_notice(f"Reminder: {rem.get('text', '')}")
-        def _run_routine(rt: dict):
-            msgs: list[str] = [f"Routine '{rt.get('name', '')}'"]
-            for st in (rt.get("steps") or []):
-                verb, _, arg = str(st).partition(":")
-                v = verb.strip().lower()
-                a = arg.strip()
-                if v == "open_app" and a:
-                    _dispatch_tool("open_app", {"name": a})
-                    msgs.append(f"opened {a}")
-                elif v == "notify" and a:
-                    msgs.append(a)
-                elif v == "summarize_notifications":
-                    msgs.append(analyze_notifications_now(limit=10, only_important=True).get("summary", ""))
-                elif v == "system_status":
-                    st_d = sys_ctrl.get_system_status()
-                    msgs.append(f"battery {st_d.get('battery_percent')}%, RAM {st_d.get('ram_percent')}%")
-                elif v == "apply_layout" and a:
-                    sys_ctrl.window_layout("apply", a)
-                    msgs.append(f"applied layout {a}")
-            _emit_watch_notice(" | ".join(m for m in msgs if m))
-        if os.getenv("JARVIS_ENABLE_ROUTINES", "0").strip() == "1":
-            routines.SCHEDULER.enable()
-            routines.SCHEDULER.set_callbacks(on_reminder=_on_rem, on_routine=_run_routine)
-            routines.SCHEDULER.start()
+    _DEFERRED_DB_PATH = db_path
+    _DEFERRED_START_IDX = should_start_idx
+    _DEFERRED_BOOT_ENABLED = bool(defer_services)
+    if not defer_services:
+        file_index.INDEX.enable(
+            db_path=db_path,
+            allowed_folders=state_store.STATE.get_allowed_folders(),
+            on_folders_change=state_store.STATE.set_allowed_folders,
+        )
+        if should_start_idx:
+            _start_index_and_bg_helpers()
+    folder_n = len(state_store.STATE.get_allowed_folders() or []) if defer_services else len(file_index.INDEX.get_allowed_folders() or [])
     print(
         f"[STATE] Restored from {p} "
         f"(style={len(snap.get('style_profile') or {})}, prefs={len(snap.get('memories') or [])}, "
         f"last_24h={len(snap.get('recent_activity') or [])}, rules={loaded_rules}, "
-        f"routes={len(snap.get('routes') or [])}, file_folders={len(file_index.INDEX.get_allowed_folders())}).",
+        f"routes={len(snap.get('routes') or [])}, file_folders={folder_n}).",
         flush=True,
     )
     return snap
@@ -9166,25 +9403,7 @@ if __name__ == "__main__":
     cli_args = parser.parse_args()
     if not jarvis_config.ensure_api_keys(force=cli_args.setup, inline_key=GEMINI_API_KEY):
         sys.exit(0)
-    init_persistent_state()
-    threading.Thread(target=_ensure_ocr_worker, daemon=True).start()
-    if EXT_BRIDGE.start():
-        print(f"[EXT] Listening on ws://127.0.0.1:{EXT_BRIDGE.port} for Jarvis DOM Bridge extension.", flush=True)
-        print(f"[EXT] Pairing token file: {EXT_BRIDGE.token_path} (paste once into Jarvis DOM Bridge popup).", flush=True)
-    if os.getenv("JARVIS_AUTO_MONITOR", "1").strip() != "0":
-        mp = state_store.STATE.get_monitor_prefs()
-        if mp.get("enabled", True):
-            SCREEN_MONITOR.start(
-                sys.modules[__name__],
-                auto_skip_ads=mp["auto_skip_ads"],
-                skip_intros=mp["skip_intros"],
-                auto_dismiss_popups=mp["auto_dismiss_popups"],
-                proactive_alerts=mp["proactive_alerts"],
-                poll_seconds=0.6,
-            )
-            print("[MONITOR] Continuous background monitoring ACTIVE (restored saved settings).", flush=True)
-        else:
-            print("[MONITOR] Continuous background monitoring is turned OFF (saved preference).", flush=True)
+    init_persistent_state(defer_services=True)
     ui = None
     kill_switch = None
     hotkeys = None

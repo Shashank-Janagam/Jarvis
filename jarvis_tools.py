@@ -1,6 +1,262 @@
 """Extracted tool dispatcher and shortcut helpers from desktop_jarvis.py."""
 from __future__ import annotations
 
+import re as _re
+import time as _time
+from difflib import SequenceMatcher as _SeqMatcher
+
+_SPOTIFY_PLAY_CACHE: dict[str, tuple[float, str, dict]] = {}
+_SPOTIFY_PLAY_CACHE_TTL = 15.0
+_SENT_SPLIT_RE = _re.compile(r"(?<=[.!?।])\s+")
+_UI_MUTATION_CACHE_TOOLS = frozenset({
+    "open_app", "click_ui_element", "click_tag", "click_screen",
+    "type_text", "press_hotkey", "scroll_screen", "focus_window", "manage_tabs",
+})
+
+
+def _dedupe_spatial_candidates(items: list[dict], radius_px: int = 32, limit: int | None = None) -> list[dict]:
+    """Collapse duplicate same-label UI hits within radius_px while keeping distinct adjacent controls."""
+    r2 = radius_px * radius_px
+    out: list[dict] = []
+    for it in items:
+        nm_low = " ".join(str(it.get("name") or "").strip().lower().split())
+        cx = int(it.get("cx") or 0)
+        cy = int(it.get("cy") or 0)
+        if nm_low and any(
+            nm_low == " ".join(str(prev.get("name") or "").strip().lower().split())
+            and (cx - int(prev.get("cx") or 0)) ** 2 + (cy - int(prev.get("cy") or 0)) ** 2 <= r2
+            for prev in out
+        ):
+            continue
+        out.append(it)
+        if limit is not None and len(out) >= limit:
+            break
+    return out
+
+
+def _spotify_norm_title(s: str) -> str:
+    return "".join(_re.findall(r"[a-z0-9\u0c00-\u0c7f]+", str(s or "").replace("\xa0", " ").lower()))
+
+
+def _store_spotify_button_cache(win_title: str, nm: str, cx: int, cy: int, hover_only: bool = False) -> None:
+    """Store top-leftmost coordinate for a Spotify Play/Pause button keyed by normalized label."""
+    now_sp = _time.monotonic()
+    if len(_SPOTIFY_PLAY_CACHE) > 64:
+        for k in [k for k, (ts, _w, _it) in _SPOTIFY_PLAY_CACHE.items() if (now_sp - ts) > _SPOTIFY_PLAY_CACHE_TTL]:
+            _SPOTIFY_PLAY_CACHE.pop(k, None)
+    key = " ".join(str(nm or "").replace("\xa0", " ").strip().lower().split())
+    if not key:
+        return
+    prev = _SPOTIFY_PLAY_CACHE.get(key)
+    if prev is not None and (now_sp - prev[0]) <= 1.0 and prev[1].strip().lower() == win_title.strip().lower():
+        if (prev[2]["cy"], prev[2]["cx"]) <= (int(cy), int(cx)):
+            return
+    entry = {"name": str(nm or "").strip(), "type": "Button", "cx": int(cx), "cy": int(cy)}
+    if hover_only:
+        entry["_hover_only"] = True
+    _SPOTIFY_PLAY_CACHE[key] = (now_sp, win_title, entry)
+
+
+def _lookup_spotify_exact_button(_dj, target: str, win_title: str, scope: str = "active") -> dict | None:
+    """Fast direct lookup for Spotify 'Play <title>' / 'Pause <title>' (15s cache, then IsOffscreen=False FindAllBuildCache)."""
+    t_key = " ".join(str(target or "").replace("\xa0", " ").strip().lower().split())
+    if not t_key.startswith(("play ", "pause ")) or "spotify" not in str(win_title or "").lower():
+        return None
+    now_sp = _time.monotonic()
+    win_norm = str(win_title or "").strip().lower()
+    fresh_after_search = bool(getattr(_dj, "_LAST_SEARCH_TYPED_TS", 0.0) and (now_sp - _dj._LAST_SEARCH_TYPED_TS) < 3.0)
+    cached = None if fresh_after_search else _SPOTIFY_PLAY_CACHE.get(t_key)
+    if cached is not None:
+        c_ts, c_win, c_item = cached
+        if (now_sp - c_ts) <= _SPOTIFY_PLAY_CACHE_TTL and (str(c_win or "").strip().lower() == win_norm or "spotify" in str(c_win or "").lower()):
+            return dict(c_item)
+    prefix, rest = t_key.split(" ", 1)
+    target_norm = _spotify_norm_title(rest)
+    exact_hits: list[dict] = []
+    norm_hits: list[dict] = []
+    core_hits: list[dict] = []
+    exact_bar_hits: list[dict] = []
+    norm_bar_hits: list[dict] = []
+    try:
+        _sw_sp, sh_sp = _dj.pyautogui.size()
+        with _dj.auto.UIAutomationInitializerInThread():
+            import uiautomation.uiautomation as _u_sp
+            root = _dj._uia_root(scope)
+            if not root or not root.Exists(0, 0):
+                return None
+            doc = _dj._browser_document_root(root)
+            sr = doc if doc is not None else root
+            raw_el = getattr(sr, "Element", None)
+            if raw_el is None or not hasattr(raw_el, "FindAllBuildCache"):
+                return None
+            uia_sp = _u_sp._AutomationClient.instance().IUIAutomation
+            cond = uia_sp.CreateAndCondition(
+                uia_sp.CreatePropertyCondition(_u_sp.PropertyId.ControlTypeProperty, _u_sp.ControlType.ButtonControl),
+                uia_sp.CreatePropertyCondition(_u_sp.PropertyId.IsOffscreenProperty, False),
+            )
+            cr = uia_sp.CreateCacheRequest()
+            cr.AddProperty(_u_sp.PropertyId.NameProperty)
+            cr.AddProperty(_u_sp.PropertyId.BoundingRectangleProperty)
+            arr = raw_el.FindAllBuildCache(4, cond, cr)
+            for i in range(arr.Length if arr else 0):
+                el = arr.GetElement(i)
+                try:
+                    rc = el.CachedBoundingRectangle
+                    if not rc or (rc.right - rc.left) <= 2 or (rc.bottom - rc.top) <= 2:
+                        continue
+                    raw_nm = (el.CachedName or "").strip()
+                except Exception:
+                    continue
+                ln = " ".join(raw_nm.replace("\xa0", " ").lower().split())
+                if not ln.startswith(prefix + " "):
+                    continue
+                in_main = rc.top < int(sh_sp * 0.81)
+                cx_i = (int(rc.left) + int(rc.right)) // 2
+                cy_i = (int(rc.top) + int(rc.bottom)) // 2
+                item = {"name": raw_nm, "type": "Button", "cx": cx_i, "cy": cy_i}
+                cand_rest = ln[len(prefix) + 1:].strip()
+                cand_core = _re.split(r"\s*[\(\[]|\s+-\s+", cand_rest, maxsplit=1)[0].strip()
+                if ln == t_key:
+                    (exact_hits if in_main else exact_bar_hits).append(item)
+                elif target_norm and _spotify_norm_title(cand_rest) == target_norm:
+                    (norm_hits if in_main else norm_bar_hits).append(item)
+                elif in_main and target_norm and _spotify_norm_title(cand_core) == target_norm:
+                    core_hits.append(item)
+    except Exception:
+        return None
+    pool = exact_hits or norm_hits or core_hits or (exact_bar_hits if prefix == "pause" else []) or (norm_bar_hits if prefix == "pause" else [])
+    if not pool:
+        return None
+    picked = min(pool, key=lambda c: (c["cy"], c["cx"]))
+    _store_spotify_button_cache(win_title, picked["name"], picked["cx"], picked["cy"])
+    _SPOTIFY_PLAY_CACHE[t_key] = (now_sp, win_title, dict(picked))
+    return dict(picked)
+
+
+def check_turn_ui_cache(name: str, args: dict, turn_ui_cache: dict | None, active_win: str) -> dict | None:
+    """Short-circuit redundant list_ui_elements and fresh see_screen calls within the same turn."""
+    if turn_ui_cache is None:
+        return None
+    if name == "list_ui_elements":
+        l_scope = "taskbar" if str(args.get("scope") or "active").lower() == "taskbar" else "active"
+        l_query = " ".join(str(args.get("query") or "").strip().lower().split())
+        l_sig = (l_scope, l_query)
+        if turn_ui_cache.get("last_list_sig") == l_sig:
+            return {
+                "ok": False,
+                "loop_blocked": True,
+                "error": (
+                    f"Blocked repeating identical list_ui_elements(scope='{l_scope}', query='{args.get('query', '')}') "
+                    "with no UI action in between. Use elements already returned, inspect the 0..1000 screenshot grid "
+                    "for click_screen(x, y) if this is a visual <canvas> layout, or take an action first."
+                ),
+            }
+        if not l_query and l_scope == "active":
+            if int(turn_ui_cache.get("empty_list_count", 0)) >= 2 and turn_ui_cache.get("last_list_win") == active_win:
+                return {
+                    "ok": False,
+                    "loop_blocked": True,
+                    "error": (
+                        "Already scanned active UI elements repeatedly without clicking/scrolling. "
+                        "Inspect the screenshot's 0..1000 coordinate grid directly (e.g. for <canvas> seat maps, dates, or visual tiles) "
+                        "and click_screen(x, y), or click a known button."
+                    ),
+                }
+    if name == "see_screen":
+        req_scope = str(args.get("scope") or "").strip().lower()
+        req_reg = str(args.get("region") or "").strip()
+        if not req_scope and not req_reg and turn_ui_cache.get("had_tags_and_elems"):
+            age_ss = _time.monotonic() - float(turn_ui_cache.get("fresh_ready_ts") or 0.0)
+            if age_ss <= 1.45 and turn_ui_cache.get("fresh_ready_win") == active_win:
+                return {
+                    "ok": True,
+                    "reused_fresh_screen": True,
+                    "active_window": active_win,
+                    "note": "Screen image with tags and visible_elements is already fresh (<1.45s old) for this window; act directly.",
+                }
+    return None
+
+
+def record_turn_ui_cache(name: str, args: dict, res: object, img_b64: str | None, turn_ui_cache: dict | None) -> None:
+    """Update per-turn UI cache and seat-map navigation guard after tool execution."""
+    if turn_ui_cache is None or not isinstance(res, dict):
+        return
+    if name == "list_ui_elements" and res.get("ok"):
+        ls = "taskbar" if str(args.get("scope") or "active").lower() == "taskbar" else "active"
+        lq = " ".join(str(args.get("query") or "").strip().lower().split())
+        turn_ui_cache["last_list_sig"] = (ls, lq)
+        turn_ui_cache["last_list_win"] = str(res.get("active_window") or "")
+        if not lq and ls == "active":
+            turn_ui_cache["empty_list_count"] = int(turn_ui_cache.get("empty_list_count", 0)) + 1
+    elif name == "see_screen":
+        turn_ui_cache["last_list_sig"] = None
+        turn_ui_cache["empty_list_count"] = 0
+        if img_b64 and res.get("ok"):
+            turn_ui_cache["fresh_ready_ts"] = _time.monotonic()
+            turn_ui_cache["fresh_ready_win"] = str(res.get("active_window") or "")
+            turn_ui_cache["had_tags_and_elems"] = bool(res.get("tags") and res.get("visible_elements") is not None)
+    elif name in _UI_MUTATION_CACHE_TOOLS:
+        turn_ui_cache["last_list_sig"] = None
+        turn_ui_cache["empty_list_count"] = 0
+        if res.get("ok") and img_b64 and not res.get("still_opening"):
+            turn_ui_cache["fresh_ready_ts"] = _time.monotonic()
+            turn_ui_cache["fresh_ready_win"] = str(res.get("active_window") or "")
+            turn_ui_cache["had_tags_and_elems"] = bool(res.get("tags") and res.get("visible_elements") is not None)
+        if name == "click_ui_element" and res.get("ok") and (res.get("seat_map_canvas_ready") or res.get("waited_for_canvas")):
+            turn_ui_cache["seat_nav_ts"] = _time.monotonic()
+
+
+def _is_dup_sentence(s_norm: str, seen_history: list[tuple[str, float]], now_t: float, window_s: float) -> bool:
+    for prev_norm, ts in seen_history:
+        if (now_t - ts) >= window_s:
+            continue
+        if s_norm == prev_norm or (len(s_norm) >= 12 and prev_norm.startswith(s_norm)):
+            return True
+        if len(s_norm) >= 24 and len(prev_norm) >= 24 and _SeqMatcher(None, s_norm, prev_norm).ratio() >= 0.88:
+            return True
+    return False
+
+
+def dedupe_reply_sentences(
+    text: str,
+    recent_replies: list[tuple[str, float]] | None = None,
+    now_t: float | None = None,
+    window_s: float = 15.0,
+    *,
+    is_final: bool = False,
+    stream_started: bool = False,
+) -> tuple[str, str]:
+    """Remove duplicate sentences within a reply or repeated from recent_replies; return (kept_text, visible_text)."""
+    t_now = _time.monotonic() if now_t is None else float(now_t)
+    raw = (text or "").strip()
+    if not raw:
+        return "", ""
+    parts = [p.strip() for p in _SENT_SPLIT_RE.split(raw) if p.strip()]
+    ends_sent = raw[-1] in ".!?।"
+    completed = parts if ends_sent else parts[:-1]
+    tail = "" if ends_sent else (parts[-1] if parts else "")
+    seen_history: list[tuple[str, float]] = [(n, t) for n, t in (recent_replies or ()) if (t_now - t) < window_s]
+    kept: list[str] = []
+    for idx, sent in enumerate(completed):
+        s_norm = " ".join(sent.split()).lower()
+        if not s_norm:
+            continue
+        protect_live_first = idx == 0 and stream_started and not is_final and not tail and len(completed) == 1
+        if not protect_live_first and (kept or not stream_started):
+            if _is_dup_sentence(s_norm, seen_history, t_now, window_s):
+                continue
+        kept.append(sent)
+        seen_history.append((s_norm, t_now))
+    kept_text = " ".join(kept + ([tail] if tail else [])).strip()
+    if kept and tail and not is_final:
+        tail_c = " ".join(tail.replace("i've", "i have").replace("it's", "it is").split()).lower()
+        if len(tail_c) >= 2 and any(
+            " ".join(str(pn or "").replace("i've", "i have").replace("it's", "it is").split()).lower().startswith(tail_c)
+            for pn, _ in seen_history
+        ):
+            return kept_text, " ".join(kept).strip()
+    return kept_text, kept_text
+
 def _resolve_youtube_shortcut(_dj, 
     action: str,
     seconds: float | None = None,
@@ -515,6 +771,135 @@ def _dispatch_tool(_dj, name, args):
             "native_apps": native_apps[:40],
             "browser_pwa_apps": browser_pwa_apps[:20],
         }, None
+    if name == "create_document":
+        import doc_maker
+        from PIL import ImageGrab as _IG_dm
+
+        dm_inst = str(args.get("instruction") or "").strip() or (getattr(_dj, "_LAST_USER_TEXT", "") or "")
+        dm_fmt = str(args.get("format_type") or "auto").strip().lower()
+        dm_send_to = str(args.get("send_to") or "").strip()
+        dm_app = str(args.get("app") or "").strip()
+        dm_open_raw = args.get("open_file")
+        dm_open = bool(dm_open_raw) if dm_open_raw is not None else (not bool(dm_send_to or dm_app))
+        try:
+            keys_dm = _dj.load_gemini_keys()
+        except Exception:
+            keys_dm = []
+        models_dm = list(dict.fromkeys(list(_dj._get_fast_models()) + list(_dj._get_planner_models())))
+
+        def _dm_screen_ocr() -> list[str]:
+            try:
+                im_dm = _IG_dm.grab()
+                lines_dm = _dj._ocr_extract_lines(img=im_dm, timeout=2.5)
+                return [str(ln.get("t") or "").strip() for ln in lines_dm if str(ln.get("t") or "").strip()]
+            except Exception:
+                return []
+
+        def _dm_file_ocr(im, timeout: float = 2.0) -> str:
+            try:
+                _dj._ensure_ocr_worker(ready_timeout=3.0)
+            except Exception:
+                pass
+            lines = _dj._ocr_extract_lines(img=im, timeout=timeout)
+            return "\n".join(str(ln.get("t") or "") for ln in (lines or []) if ln.get("t"))
+
+        res_dm = doc_maker.create_document(
+            instruction=dm_inst,
+            format_type=dm_fmt,
+            source=str(args.get("source") or "auto").strip().lower(),
+            source_query=str(args.get("source_query") or "").strip(),
+            source_path=str(args.get("source_path") or "").strip(),
+            files=[str(f).strip() for f in (args.get("files") or []) if str(f).strip()] or None,
+            folder=str(args.get("folder") or "").strip(),
+            time_filter=str(args.get("time_filter") or "").strip(),
+            include_screen=bool(args.get("include_screen", False)),
+            use_web_search=bool(args.get("use_web_search", False)),
+            title=str(args.get("title") or "").strip(),
+            theme=str(args.get("theme") or "auto").strip(),
+            slide_count=int(args["slide_count"]) if args.get("slide_count") is not None else None,
+            tone=str(args.get("tone") or "").strip(),
+            output_dir=str(args.get("output_dir") or "").strip(),
+            local_ocr_fn=_dm_file_ocr,
+            screen_ocr_fn=_dm_screen_ocr,
+            capture_screen_fn=lambda: _dj.capture_screen_jpeg_b64(grid=False),
+            gemini_keys=keys_dm,
+            gemini_models=models_dm,
+            open_file=dm_open,
+            status_cb=lambda m, **_kw: print(f"[DOC_MAKER] {m}", flush=True) if m else None,
+            cancel_fn=lambda: bool(_dj.APP_EXIT.is_set() or (_dj.GOAL_ACTIVE.is_set() and _dj.GOAL_CANCEL.is_set())),
+        )
+        if res_dm.get("ok") and res_dm.get("path") and (dm_send_to or dm_app):
+            s_res, s_img = _dj._share_file_verified(
+                raw_path=str(res_dm["path"]),
+                contact=dm_send_to,
+                app=dm_app or "whatsapp",
+                caption="",
+                send=True,
+            )
+            res_dm["shared"] = s_res
+            return res_dm, s_img
+        return res_dm, None
+    if name == "reminder":
+        import reminders
+
+        def _rem_ctx_url() -> str:
+            try:
+                import screen_recall
+                return screen_recall._read_foreground_browser_url(_dj._uia_fg_hwnd(), _dj._active_window_title())
+            except Exception:
+                return ""
+
+        return (
+            reminders.run_reminder_tool(
+                args,
+                context_title_fn=_dj._active_window_title,
+                context_url_fn=_rem_ctx_url,
+                status_cb=lambda m, **_kw: print(f"[REMINDER] {m}", flush=True) if m else None,
+            ),
+            None,
+        )
+    if name == "hologram_files":
+        import disk_assistant as _da_h
+        import hologram_host
+
+        act_h = str(args.get("action") or "show").strip().lower()
+        if act_h in ("close", "hide"):
+            return {"ok": True, "action": "close", "closed": hologram_host.close_hologram()}, None
+        if act_h in ("next", "right"):
+            return {"ok": True, "action": "next", "moved": hologram_host.step_hologram(1)}, None
+        if act_h in ("prev", "previous", "left"):
+            return {"ok": True, "action": "prev", "moved": hologram_host.step_hologram(-1)}, None
+        if act_h == "focus":
+            idx_h = max(1, int(args.get("index") or 1))
+            return {"ok": True, "action": "focus", "index": idx_h, "moved": hologram_host.focus_hologram(idx_h)}, None
+        hq = str(args.get("query") or "").strip()
+        hft = str(args.get("file_type") or "").strip()
+        htf = str(args.get("time_filter") or "recent").strip()
+        hfld = str(args.get("folder") or "").strip()
+        hlim = max(1, min(8, int(args.get("limit") or 8)))
+        hits_h = _da_h.search_files(query=hq, file_type=hft, time_filter=htf, folder=hfld, limit=hlim)
+        if not hits_h and htf == "recent":
+            hits_h = _da_h.search_files(query=hq, file_type=hft, time_filter="", folder=hfld, limit=hlim)
+        shown_h = hologram_host.show_hologram(
+            {
+                "action": "show",
+                "query": hq,
+                "file_type": hft,
+                "time_filter": htf,
+                "folder": hfld,
+                "limit": hlim,
+                "matches": [dict(x) for x in hits_h],
+            },
+            dj=_dj,
+        )
+        numbered_h = [{"choice": i, "name": x.get("name"), "path": x.get("path"), "ext": x.get("ext")} for i, x in enumerate(hits_h, 1)]
+        return {
+            "ok": shown_h,
+            "action": "show",
+            "count": len(numbered_h),
+            "hologram_shown": shown_h,
+            "matches": numbered_h,
+        }, None
     if name == "wait_for_screen":
         return _dj._wait_for_screen_settle(
             max_seconds=float(args.get("max_seconds") or 8.0),
@@ -551,7 +936,7 @@ def _dispatch_tool(_dj, name, args):
             "scope": scope,
             "query": query,
             "active_window": _dj._active_window_title(),
-            "count": len(items),
+            "count": len(items := _dedupe_spatial_candidates(items, radius_px=32)),
             "elements": _dj._format_ui_items(items),
         }
         if via == "ocr":
@@ -573,7 +958,18 @@ def _dispatch_tool(_dj, name, args):
             if dlg_out is not None:
                 return dlg_out
 
-        candidates = _dj._find_ui_elements_by_name(target, scope=scope)
+        sp_fast_hit = None
+        if (
+            scope == "active"
+            and not args.get("_explore_exact")
+            and str(args.get("button", "left")).lower() == "left"
+            and not args.get("double")
+            and target.startswith(("play ", "pause "))
+        ):
+            _win_pre = _dj._active_window_title()
+            if "spotify" in _win_pre.lower():
+                sp_fast_hit = _lookup_spotify_exact_button(_dj, target, _win_pre, scope=scope)
+        candidates = [sp_fast_hit] if sp_fast_hit is not None else _dj._find_ui_elements_by_name(target, scope=scope)
         if args.get("_explore_exact"):
             candidates = [e for e in candidates if e["name"].casefold().strip() == target.casefold()
                           and e["type"] in ("Button","MenuItem")]
@@ -1231,6 +1627,7 @@ def _dispatch_tool(_dj, name, args):
             _dj._LAST_CLICKED_UI_TARGET = "search"
             _dj._LAST_SEARCH_TYPED = ""
             _dj._LAST_SEARCH_TYPED_TS = 0.0
+            _SPOTIFY_PLAY_CACHE.clear()
             if input_focused_ok:
                 _dj._clear_focused_input_if_needed(match["name"])
         elif target in _dj._CLEAR_SEARCH_TARGETS or any(w in low_match_name for w in _dj._COMPOSE_INPUT_EXCLUDE_WORDS) or (
@@ -1238,6 +1635,10 @@ def _dispatch_tool(_dj, name, args):
         ):
             _dj._LAST_SEARCH_TYPED = ""
             _dj._LAST_SEARCH_TYPED_TS = 0.0
+            if target in _dj._CLEAR_SEARCH_TARGETS:
+                _SPOTIFY_PLAY_CACHE.clear()
+            elif low_match_name.startswith(("play ", "play\xa0", "pause ", "pause\xa0")):
+                _SPOTIFY_PLAY_CACHE.pop(" ".join(low_match_name.replace("\xa0", " ").split()), None)
         payload = {
             "ok": True,
             "clicked": match["name"],
@@ -1836,6 +2237,7 @@ def _dispatch_tool(_dj, name, args):
         if (from_search or whatsapp_search_box) and text.strip():
             _dj._LAST_SEARCH_TYPED = text.strip().lower()
             _dj._LAST_SEARCH_TYPED_TS = _dj.time.monotonic()
+            _SPOTIFY_PLAY_CACHE.clear()
         _dj._LAST_SEARCH_CLICK_TS = 0.0
         _dj._LAST_CLICKED_UI_TARGET = ""
         if submitted and text and from_search:

@@ -1120,6 +1120,25 @@ class JarvisSettingsWindow:
         self._state_path_lbl = tk.Label(gen_card, text="", bg=SURFACE, fg=MUTED, font=("Consolas", -px(13)), anchor="w", wraplength=px(550), justify="left")
         self._state_path_lbl.pack(fill="x", pady=(px(8), 0))
 
+        sc_card = _card(page, "Launch Shortcut & Startup")
+        self._launch_sc_var = tk.BooleanVar(value=False)
+        theme.switch(sc_card, "Launch Jarvis with global Windows shortcut (works when closed)", self._launch_sc_var, self._apply_launch_shortcut)
+        sc_row = tk.Frame(sc_card, bg=SURFACE)
+        sc_row.pack(fill="x", pady=(0, px(6)))
+        tk.Label(sc_row, text="Shortcut key:", bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(12))).pack(side="left")
+        self._launch_hk_var = tk.StringVar(master=self.win, value="Ctrl+Alt+J")
+        self._launch_hk_entry = _entry(sc_row, width=18)
+        self._launch_hk_entry.configure(textvariable=self._launch_hk_var, font=("Consolas", -px(12)))
+        self._launch_hk_entry.pack(side="left", padx=(px(8), px(8)), ipady=px(2))
+        _btn(sc_row, "Apply Shortcut", self._apply_launch_shortcut_btn, kind="muted", padx=10, pady=3).pack(side="left")
+        self._startup_sc_var = tk.BooleanVar(value=False)
+        theme.switch(sc_card, "Start Jarvis automatically with Windows", self._startup_sc_var, self._apply_startup_shortcut)
+        self._sc_status_lbl = tk.Label(
+            sc_card, text="Windows requires Ctrl+Alt+<Key> or Ctrl+Shift+<Key> (default: Ctrl+Alt+J).",
+            bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(11)), anchor="w", wraplength=px(550), justify="left",
+        )
+        self._sc_status_lbl.pack(fill="x", pady=(px(2), 0))
+
         ext_card = _card(page, "Chrome Extension Setup (Share / Pair)")
         self._ext_status_lbl = tk.Label(ext_card, text="", bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(13)), anchor="w")
         self._ext_status_lbl.pack(fill="x", pady=(0, px(6)))
@@ -1234,6 +1253,57 @@ class JarvisSettingsWindow:
             self._native_status_lbl.configure(text="Auto-pair not installed yet (optional — eliminates manual token paste).", fg=MUTED)
         p = jarvis_state.STATE.path() or jarvis_state.default_state_path()
         self._state_path_lbl.configure(text=f"State file: {p}")
+        try:
+            import jarvis_shortcuts
+            sc_st = jarvis_shortcuts.get_shortcut_status()
+            self._launch_sc_var.set(bool(sc_st.get("launch_enabled")))
+            if sc_st.get("hotkey"):
+                self._launch_hk_var.set(sc_st["hotkey"])
+            self._startup_sc_var.set(bool(sc_st.get("startup_enabled")))
+            if sc_st.get("launch_enabled"):
+                self._sc_status_lbl.configure(
+                    text=f"Active Start Menu shortcut: {sc_st.get('hotkey') or 'Ctrl+Alt+J'} ({sc_st.get('launch_path')})",
+                    fg=SUCCESS_TEXT,
+                )
+            else:
+                self._sc_status_lbl.configure(
+                    text="Shortcut off. Windows requires Ctrl+Alt+<Key> or Ctrl+Shift+<Key> (default: Ctrl+Alt+J).",
+                    fg=MUTED,
+                )
+        except Exception as exc:
+            self._sc_status_lbl.configure(text=f"Shortcut status unavailable: {exc}", fg=MUTED)
+
+    def _apply_launch_shortcut_btn(self) -> None:
+        self._launch_sc_var.set(True)
+        self._apply_launch_shortcut()
+
+    def _apply_launch_shortcut(self) -> None:
+        try:
+            import jarvis_shortcuts
+            enabled = bool(self._launch_sc_var.get())
+            hk = self._launch_hk_var.get().strip() or jarvis_shortcuts.DEFAULT_LAUNCH_HOTKEY
+            res = jarvis_shortcuts.set_launch_shortcut(enabled, hk)
+            if enabled:
+                self._launch_hk_var.set(res["hotkey"])
+                self._sc_status_lbl.configure(text=f"Active Start Menu shortcut: {res['hotkey']} ({res['launch_path']})", fg=SUCCESS_TEXT)
+                self._set_status(f"Launch shortcut set to {res['hotkey']}.", ok=True)
+            else:
+                self._sc_status_lbl.configure(text="Shortcut off. Windows requires Ctrl+Alt+<Key> or Ctrl+Shift+<Key>.", fg=MUTED)
+                self._set_status("Launch shortcut removed.", ok=True)
+        except Exception as exc:
+            self._launch_sc_var.set(False)
+            self._sc_status_lbl.configure(text=str(exc), fg=DANGER_TEXT)
+            self._set_status(str(exc), ok=False)
+
+    def _apply_startup_shortcut(self) -> None:
+        try:
+            import jarvis_shortcuts
+            enabled = bool(self._startup_sc_var.get())
+            jarvis_shortcuts.set_startup_shortcut(enabled)
+            self._set_status("Start with Windows enabled." if enabled else "Start with Windows disabled.", ok=True)
+        except Exception as exc:
+            self._startup_sc_var.set(False)
+            self._set_status(str(exc), ok=False)
 
     def _copy_to_clipboard(self, text: str, ok_msg: str) -> None:
         try:

@@ -229,7 +229,7 @@ class GlobalHotkeyManager:
             self._tid = tid
         id_map: dict[int, tuple[str, object]] = {}
         try:
-            mic_specs = [os.getenv("JARVIS_SUMMON_HOTKEY", "Ctrl+Alt+J").strip(), "Ctrl+Shift+J"]
+            mic_specs = [os.getenv("JARVIS_SUMMON_HOTKEY", "Ctrl+Space").strip(), "Ctrl+Alt+J", "Ctrl+Shift+J"]
             if self._on_toggle_mic is not None:
                 for spec in mic_specs:
                     parsed = parse_hotkey(spec)

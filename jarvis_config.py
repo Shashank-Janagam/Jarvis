@@ -150,6 +150,20 @@ def load_groq_keys() -> list[str]:
         return []
 
 
+ACCENT_PRESETS: dict[str, dict[str, object]] = {
+    "cyan": {"label": "Cyan", "swatch": (34, 211, 238)},
+    "blue": {"label": "Blue", "swatch": (59, 130, 246)},
+    "violet": {"label": "Violet", "swatch": (139, 92, 246)},
+    "emerald": {"label": "Emerald", "swatch": (16, 185, 129)},
+    "amber": {"label": "Amber", "swatch": (245, 158, 11)},
+}
+
+
+def load_ui_settings() -> dict[str, object]:
+    """Minimal UI preset settings used by doc_maker.py accent theming."""
+    return {"accent": str(get_env_setting("JARVIS_ACCENT", "blue") or "blue").strip().lower()}
+
+
 def _env_key_sort_key(name: str) -> tuple[int, int, str]:
     up = name.upper()
     if up.startswith("GEMINI_API_KEY"):

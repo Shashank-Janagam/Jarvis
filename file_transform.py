@@ -34,6 +34,7 @@ _EXT_TO_PIL = {
 }
 
 _LOSSY_EXTS = frozenset({"jpg", "webp", "pdf"})
+_OFFICE_WORD_EXTS = frozenset({".docx", ".doc", ".rtf", ".odt"})
 _SCALE_STEPS = (1.0, 0.82, 0.66, 0.52, 0.38, 0.26)
 _CACHE_TTL_SECS = 120.0
 _RECENT_TRANSFORMS: dict[tuple, tuple[float, dict[str, Any]]] = {}
@@ -406,6 +407,109 @@ def _render_pdf_pages_winrt(
         return pages, total_pages
 
 
+def _convert_word_to_pdf_com(src_path: str, dst_path: str) -> bool:
+    """Convert DOCX/DOC/RTF/ODT to PDF via isolated Microsoft Word COM (pixel-perfect, offline)."""
+    try:
+        import pythoncom  # type: ignore
+        import win32com.client  # type: ignore
+    except Exception:
+        return False
+    in_abs = os.path.abspath(src_path)
+    out_abs = os.path.abspath(dst_path)
+    word = None
+    doc = None
+    com_inited = False
+    try:
+        pythoncom.CoInitialize()
+        com_inited = True
+        word = win32com.client.DispatchEx("Word.Application")
+        word.Visible = False
+        word.DisplayAlerts = 0
+        doc = word.Documents.Open(
+            in_abs,
+            ConfirmConversions=False,
+            ReadOnly=True,
+            AddToRecentFiles=False,
+            Visible=False,
+        )
+        doc.SaveAs2(out_abs, FileFormat=17)  # 17 = wdFormatPDF
+        return os.path.isfile(out_abs) and os.path.getsize(out_abs) > 0
+    except Exception:
+        return False
+    finally:
+        if doc is not None:
+            try:
+                doc.Close(SaveChanges=False)
+            except Exception:
+                pass
+        if word is not None:
+            try:
+                word.Quit()
+            except Exception:
+                pass
+        if com_inited:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
+def _convert_docx_to_pdf_reportlab(src_path: str, dst_path: str) -> bool:
+    """Pure-Python fallback DOCX -> PDF converter using python-docx + reportlab."""
+    if os.path.splitext(src_path)[1].lower() != ".docx":
+        return False
+    try:
+        from xml.sax.saxutils import escape as _xml_esc
+        import docx  # type: ignore
+        from reportlab.lib import colors  # type: ignore
+        from reportlab.lib.pagesizes import letter  # type: ignore
+        from reportlab.lib.styles import getSampleStyleSheet  # type: ignore
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle  # type: ignore
+    except Exception:
+        return False
+    try:
+        d = docx.Document(src_path)
+        styles = getSampleStyleSheet()
+        story = []
+        for p in d.paragraphs:
+            txt = (p.text or "").strip()
+            if not txt:
+                story.append(Spacer(1, 6))
+                continue
+            st_name = (p.style.name or "").lower() if p.style else ""
+            safe = _xml_esc(txt).replace("\n", "<br/>")
+            if "heading 1" in st_name or st_name == "title":
+                story.append(Paragraph(safe, styles["Heading1"]))
+            elif "heading 2" in st_name:
+                story.append(Paragraph(safe, styles["Heading2"]))
+            elif "heading" in st_name:
+                story.append(Paragraph(safe, styles["Heading3"]))
+            else:
+                story.append(Paragraph(safe, styles["BodyText"]))
+            story.append(Spacer(1, 4))
+        for tbl in d.tables:
+            data = [[(c.text or "").strip() for c in row.cells] for row in tbl.rows]
+            if not data:
+                continue
+            t_obj = Table(data, repeatRows=1)
+            t_obj.setStyle(TableStyle([
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef2ff")),
+                ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]))
+            story.append(Spacer(1, 6))
+            story.append(t_obj)
+            story.append(Spacer(1, 8))
+        if not story:
+            story.append(Paragraph(" ", styles["BodyText"]))
+        pdf = SimpleDocTemplate(dst_path, pagesize=letter, leftMargin=42, rightMargin=42, topMargin=42, bottomMargin=42)
+        pdf.build(story)
+        return os.path.isfile(dst_path) and os.path.getsize(dst_path) > 0
+    except Exception:
+        return False
+
+
 def _try_pypdf_extract(src_path: str, indices: list[int], max_bytes: int | None) -> tuple[bytes, int, int] | None:
     """If optional pypdf is installed, extract PDF pages cleanly while preserving vector text."""
     try:
@@ -495,7 +599,7 @@ def transform_file(
 
     max_bytes = int(float(max_kb) * 1024) if (max_kb is not None and float(max_kb) > 0) else None
 
-    if src_fmt == "pdf":
+    if src_fmt == "pdf" or ext_in in _OFFICE_WORD_EXTS:
         default_out = "pdf"
     elif src_fmt in _FORMAT_TO_EXT:
         default_out = src_fmt
@@ -508,10 +612,10 @@ def transform_file(
         return {"ok": False, "error": str(exc)}
 
     need_page_extract = bool(str(pages or "").strip())
-    same_fmt = (out_ext == default_out)
+    same_fmt = (out_ext == src_fmt)
     no_resize = (max_width is None and max_height is None and not trim_margins)
     under_limit = (max_bytes is None or orig_bytes <= max_bytes)
-    if same_fmt and no_resize and not need_page_extract and under_limit:
+    if (ext_in not in _OFFICE_WORD_EXTS) and same_fmt and no_resize and not need_page_extract and under_limit:
         return {
             "ok": True,
             "already_satisfied": True,
@@ -584,6 +688,78 @@ def transform_file(
         return f"Processing {src_name}..."
 
     try:
+        if ext_in in _OFFICE_WORD_EXTS:
+            _emit_status(f"Converting {src_name} to PDF...")
+            if out_ext == "pdf" and not need_page_extract and no_resize and max_bytes is None:
+                out_path = _make_output_path(src_path, "pdf", tag_str, output_dir=output_dir)
+                via = ""
+                if _convert_word_to_pdf_com(src_path, out_path):
+                    via = "word_com"
+                elif _convert_docx_to_pdf_reportlab(src_path, out_path):
+                    via = "docx_reportlab"
+                if not via:
+                    return {"ok": False, "error": f"Could not convert '{src_name}' to PDF (Microsoft Word COM and reportlab fallback both failed)."}
+                if callable(invalidate_index_fn):
+                    invalidate_index_fn(os.path.dirname(out_path))
+                after_bytes = os.path.getsize(out_path)
+                res_doc = {
+                    "ok": True,
+                    "source_path": src_path,
+                    "output_path": out_path,
+                    "output_paths": [out_path],
+                    "before_bytes": orig_bytes,
+                    "after_bytes": after_bytes,
+                    "before_kb": orig_kb,
+                    "after_kb": round(after_bytes / 1024.0, 1),
+                    "saved_percent": round(max(0.0, (orig_bytes - after_bytes) * 100.0 / max(1, orig_bytes)), 1),
+                    "format": "pdf",
+                    "via": via,
+                    "elapsed_sec": round(time.monotonic() - t0, 2),
+                }
+                if cache_key is not None:
+                    _RECENT_TRANSFORMS[cache_key] = (time.monotonic(), dict(res_doc))
+                return res_doc
+
+            # If also extracting pages, resizing, compressing under max_kb, or converting to image -> convert to temp PDF first.
+            with tempfile.TemporaryDirectory(prefix="jarvis_doc2pdf_") as td_doc:
+                tmp_pdf = os.path.join(td_doc, "converted.pdf")
+                via = ""
+                if _convert_word_to_pdf_com(src_path, tmp_pdf):
+                    via = "word_com"
+                elif _convert_docx_to_pdf_reportlab(src_path, tmp_pdf):
+                    via = "docx_reportlab"
+                if not via:
+                    return {"ok": False, "error": f"Could not convert '{src_name}' to PDF."}
+                out_dir_eff = output_dir or os.path.dirname(src_path)
+                sub_res = transform_file(
+                    tmp_pdf,
+                    target_format=out_ext,
+                    max_kb=max_kb,
+                    pages=pages,
+                    max_width=max_width,
+                    max_height=max_height,
+                    trim_margins=trim_margins,
+                    output_dir=out_dir_eff,
+                    invalidate_index_fn=invalidate_index_fn,
+                    status_cb=status_cb,
+                )
+                if sub_res.get("ok") and sub_res.get("output_path"):
+                    # Rename derived output neatly using original source stem instead of 'converted'.
+                    final_path = _make_output_path(src_path, out_ext, tag_str, output_dir=out_dir_eff)
+                    try:
+                        import shutil as _sh_ft
+                        _sh_ft.move(sub_res["output_path"], final_path)
+                        sub_res["output_path"] = final_path
+                        sub_res["output_paths"] = [final_path]
+                        sub_res.pop("already_satisfied", None)
+                    except OSError:
+                        pass
+                    sub_res["source_path"] = src_path
+                    sub_res["before_bytes"] = orig_bytes
+                    sub_res["before_kb"] = orig_kb
+                    sub_res["via"] = f"{via}+{sub_res.get('via') or out_ext}"
+                return sub_res
+
         if ext_in == ".pdf":
             req_indices = parse_page_spec(pages, total_pages=None) if need_page_extract else []
             _emit_status(

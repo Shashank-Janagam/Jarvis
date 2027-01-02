@@ -1,6 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
 import os
-import pathlib
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 block_cipher = None
@@ -12,44 +11,73 @@ datas = [
     ("chrome_extension", "chrome_extension"),
 ]
 datas += collect_data_files("certifi")
-deps = pathlib.Path(".jarvis_deps").resolve()
-speech_model = deps / "vosk-model-small-en-in-0.4"
-if not speech_model.is_dir():
-    speech_model = deps / "vosk-model-small-en-us-0.15"
-datas.append((str(speech_model), ".jarvis_deps/" + speech_model.name))
-binaries = [(str(dll), "vosk") for dll in (deps / "vosk").glob("*.dll")]
+binaries = []
+
 hiddenimports = [
+    "audio_mixer",
+    "desktop_jarvis",
+    "disk_assistant",
+    "doc_maker",
+    "file_transform",
+    "folder_qa",
+    "holo_layered_window",
+    "hologram_host",
+    "hologram_view",
+    "jarvis_action_ring",
+    "jarvis_annotate",
+    "jarvis_canvas",
+    "jarvis_caption",
+    "jarvis_cdp",
+    "jarvis_clipboard_history",
     "jarvis_config",
-    "jarvis_state",
-    "jarvis_settings_ui",
+    "jarvis_decisions",
+    "jarvis_downloads",
+    "jarvis_embeddings",
+    "jarvis_explore",
+    "jarvis_ext_bridge",
     "jarvis_file_dialog",
     "jarvis_file_index",
-    "jarvis_navigation",
-    "jarvis_caption",
+    "jarvis_file_matches_ui",
+    "jarvis_forms",
+    "jarvis_goal_pause",
+    "jarvis_groq",
+    "jarvis_hotkeys",
     "jarvis_image_text",
-    "jarvis_explore",
-    "jarvis_speech",
-    "jarvis_cdp",
+    "jarvis_input",
+    "jarvis_menu",
+    "jarvis_modes",
     "jarvis_monitor",
-    "jarvis_ext_bridge",
-    "jarvis_decisions",
+    "jarvis_native_host",
+    "jarvis_navigation",
+    "jarvis_notifications",
+    "jarvis_onboarding",
+    "jarvis_planner",
+    "jarvis_playbooks",
+    "jarvis_routines",
+    "jarvis_settings_ui",
+    "jarvis_shortcuts",
+    "jarvis_speech",
+    "jarvis_state",
+    "jarvis_system",
+    "jarvis_theme",
     "jarvis_tools",
     "jarvis_whatsapp",
-    "jarvis_planner",
     "jarvis_windows",
-    "jarvis_native_host",
-    "jarvis_hotkeys",
-    "jarvis_onboarding",
-    "jarvis_embeddings",
-    "jarvis_playbooks",
-    "jarvis_file_matches_ui",
     "layered_window",
+    "llm_router",
+    "memory_graph",
+    "offline_commands",
     "overlay",
-    "desktop_jarvis",
+    "reminders",
+    "screen_recall",
+    "screen_xray",
+    "smart_snip",
+    "smart_writer",
     "certifi",
     "sqlite3",
     "PIL._tkinter_finder",
     "PIL.ImageTk",
+    "pillow_heif",
     "tkinter",
     "tkinter.messagebox",
     "ctypes.wintypes",
@@ -66,6 +94,20 @@ hiddenimports = [
     "sounddevice",
     "websockets",
     "numpy",
+    "pycaw",
+    "psutil",
+    "requests",
+    "bs4",
+    "pypdf",
+    "fitz",
+    "docx",
+    "pptx",
+    "openpyxl",
+    "reportlab",
+    "cv2",
+    "win32clipboard",
+    "win32com",
+    "win32com.client",
 ]
 
 # Collect uiautomation (includes uiautomation/bin/UIAutomationClient_VC140_X64.dll)
@@ -77,17 +119,23 @@ hiddenimports += uia_hidden
 # Collect comtypes & generated Windows COM bindings (excluding test suite)
 hiddenimports += [m for m in collect_submodules("comtypes") if not m.startswith("comtypes.test")]
 
-# Keep only 64-bit Windows PortAudio binaries if sounddevice hook pulled extra platforms
+# Collect templates/assets for python-docx and python-pptx
+for pkg_d in ("docx", "pptx"):
+    try:
+        datas += collect_data_files(pkg_d)
+    except Exception:
+        pass
+
 a = Analysis(
     ["Jarvis.pyw"],
-    pathex=[os.path.abspath("."), str(deps)],
+    pathex=[os.path.abspath(".")],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["matplotlib", "scipy", "pandas", "pytest", "IPython", "jupyter", "comtypes.test"],
+    excludes=["matplotlib", "scipy", "pandas", "pytest", "IPython", "jupyter", "comtypes.test", "vosk", "mediapipe"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

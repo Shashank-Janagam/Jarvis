@@ -321,6 +321,12 @@ def parse_offline_command(raw_text: str) -> tuple[str, dict[str, Any], str] | No
     if _QUIT_RE.match(low):
         return "quit_jarvis", {}, "Closing Jarvis."
 
+    if "recent" in low or "hologram" in low or "latest" in low:
+        from hologram_view import parse_recent_hologram_intent
+        browse = parse_recent_hologram_intent(low, allow_nav=True)
+        if browse:
+            return "hologram_files", browse, "Jarvis files"
+
     if _ORDINAL_PICK_RE.match(low):
         return "find_disk_files", {"query": low, "open_first": True}, f"Opening choice {low}"
 
@@ -630,6 +636,7 @@ def handle_offline_command(
 def build_offline_voice_phrases(app_names: list[str] | tuple[str, ...] = ()) -> list[str]:
     """Build a bounded English command list for System.Speech GrammarBuilder."""
     phrases: list[str] = [
+        "show my recent files", "show recent downloads", "open hologram view", "close hologram",
         "turn on wifi",
         "turn off wifi",
         "turn on bluetooth",

@@ -5,10 +5,10 @@ import sys
 import unittest
 
 import desktop_jarvis as jarvis
-from jarvis_speech import MODEL, Recognizer
+from jarvis_speech import Recognizer
 
 
-@unittest.skipUnless(sys.platform == "win32" and MODEL.is_dir(), "Requires Windows and local speech model")
+@unittest.skip("Local Vosk speech recognition was removed")
 class OfflineSpeech(unittest.TestCase):
     def test_paint_is_identified_while_audio_is_still_coming_in(self):
         # Generate PCM in memory with Windows' built-in speech synthesizer.
