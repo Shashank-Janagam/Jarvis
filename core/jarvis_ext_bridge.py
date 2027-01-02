@@ -78,7 +78,7 @@ def resolve_extension_dir() -> pathlib.Path:
     import shutil
     import sys
 
-    src = pathlib.Path(__file__).resolve().parent / "chrome_extension"
+    src = pathlib.Path(__file__).resolve().parent.parent / "chrome_extension"
     if not getattr(sys, "frozen", False):
         return src
     meipass = getattr(sys, "_MEIPASS", None)

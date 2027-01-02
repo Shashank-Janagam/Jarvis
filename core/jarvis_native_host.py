@@ -102,8 +102,8 @@ def install_native_host(extension_id: str, manifest_file: pathlib.Path | None = 
     if getattr(sys, "frozen", False):
         cmd_line = f'"{sys.executable}" --native-host'
     else:
-        script_path = pathlib.Path(__file__).resolve()
-        cmd_line = f'"{sys.executable}" "{script_path}"'
+        script_path = pathlib.Path(__file__).resolve().parent.parent / "Jarvis.pyw"
+        cmd_line = f'"{sys.executable}" "{script_path}" --native-host'
     launcher_path.write_text(f"@echo off\r\n{cmd_line}\r\n", encoding="utf-8")
 
     manifest = {

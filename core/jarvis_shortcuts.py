@@ -60,7 +60,7 @@ def normalize_lnk_hotkey(spec: str) -> str:
 
 def resolve_launch_target(target_exe: str | pathlib.Path | None = None) -> tuple[str, str, str, str]:
     """Return (TargetPath, Arguments, WorkingDirectory, IconLocation) for launching Jarvis."""
-    root = pathlib.Path(__file__).resolve().parent
+    root = pathlib.Path(__file__).resolve().parent.parent
     if target_exe is not None:
         exe_p = pathlib.Path(target_exe).resolve()
         icon = str(exe_p)
@@ -73,7 +73,9 @@ def resolve_launch_target(target_exe: str | pathlib.Path | None = None) -> tuple
         found = shutil.which("pythonw.exe")
         pyw = pathlib.Path(found) if found else pathlib.Path(sys.executable)
     entry = root / "Jarvis.pyw"
-    icon_p = root / "cloud.ico"
+    icon_p = root / "assets" / "cloud.ico"
+    if not icon_p.is_file():
+        icon_p = root / "cloud.ico"
     icon = str(icon_p) if icon_p.is_file() else str(pyw)
     return str(pyw), f'"{entry}"', str(root), icon
 

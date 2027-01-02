@@ -5,9 +5,9 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_sub
 block_cipher = None
 
 datas = [
-    ("cloud.png", "."),
-    ("cloud-listening.png", "."),
-    ("cloud.ico", "."),
+    ("assets/cloud.png", "assets"),
+    ("assets/cloud-listening.png", "assets"),
+    ("assets/cloud.ico", "assets"),
     ("chrome_extension", "chrome_extension"),
 ]
 datas += collect_data_files("certifi")
@@ -128,7 +128,12 @@ for pkg_d in ("docx", "pptx"):
 
 a = Analysis(
     ["Jarvis.pyw"],
-    pathex=[os.path.abspath(".")],
+    pathex=[
+        os.path.abspath("."),
+        os.path.abspath("core"),
+        os.path.abspath("features"),
+        os.path.abspath("ui"),
+    ],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
@@ -177,5 +182,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon="cloud.ico",
+    icon="assets/cloud.ico",
 )

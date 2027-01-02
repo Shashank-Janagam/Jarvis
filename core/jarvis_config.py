@@ -28,17 +28,27 @@ def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _repo_root() -> pathlib.Path:
+    return pathlib.Path(__file__).resolve().parent.parent
+
+
 def resource_path(filename: str) -> pathlib.Path:
     """Resolve a bundled read-only asset path across source runs and PyInstaller builds."""
     if is_frozen() and hasattr(sys, "_MEIPASS"):
-        candidate = pathlib.Path(sys._MEIPASS) / filename
-        if candidate.exists():
-            return candidate
+        meipass = pathlib.Path(sys._MEIPASS)
+        for cand in (meipass / "assets" / filename, meipass / filename):
+            if cand.exists():
+                return cand
     if is_frozen():
-        exe_candidate = pathlib.Path(sys.executable).resolve().parent / filename
-        if exe_candidate.exists():
-            return exe_candidate
-    return pathlib.Path(__file__).resolve().parent / filename
+        exe_dir = pathlib.Path(sys.executable).resolve().parent
+        for cand in (exe_dir / "assets" / filename, exe_dir / filename):
+            if cand.exists():
+                return cand
+    root = _repo_root()
+    for cand in (root / "assets" / filename, root / filename):
+        if cand.exists():
+            return cand
+    return root / "assets" / filename
 
 
 def get_user_config_dir() -> pathlib.Path:
@@ -61,7 +71,7 @@ def get_save_env_path() -> pathlib.Path:
     """Choose the target .env path when saving keys from the setup UI."""
     if is_frozen():
         return get_user_env_path()
-    repo_env = pathlib.Path(__file__).resolve().parent / ".env"
+    repo_env = _repo_root() / ".env"
     try:
         repo_env.parent.mkdir(parents=True, exist_ok=True)
         if repo_env.exists() or os.access(repo_env.parent, os.W_OK):
@@ -78,7 +88,7 @@ def get_env_search_paths() -> list[pathlib.Path]:
         paths.append(get_user_env_path())
         paths.append(pathlib.Path(sys.executable).resolve().parent / ".env")
     else:
-        base_dir = pathlib.Path(__file__).resolve().parent
+        base_dir = _repo_root()
         paths.append(base_dir / ".env")
         paths.append(base_dir / "Aegis" / ".env")
         paths.append(get_user_env_path())

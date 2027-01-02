@@ -168,7 +168,7 @@ Run any module's unittest suite with `JARVIS_AUTO_PAUSE_ON_INPUT=0`:
 
 ```powershell
 $env:JARVIS_AUTO_PAUSE_ON_INPUT='0'
-python -m unittest test_micro_opts.py test_live_stream.py test_cloud_controls.py test_captions.py test_ported_modules.py test_chat_delete.py test_new_upgrades.py test_speed_upgrades.py test_operating_modes.py test_jarvis_decisions.py test_auto_next.py -v
+python -m unittest tests.test_shortcuts tests.test_micro_opts tests.test_live_stream tests.test_cloud_controls tests.test_captions tests.test_ported_modules tests.test_chat_delete tests.test_new_upgrades tests.test_speed_upgrades tests.test_operating_modes tests.test_jarvis_decisions tests.test_auto_next -v
 ```
 
 ---

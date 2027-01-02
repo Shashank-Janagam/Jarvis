@@ -39,6 +39,12 @@ import uiautomation as auto
 import websockets
 from PIL import Image, ImageGrab
 
+_APP_ROOT = pathlib.Path(__file__).resolve().parent
+for _sub in ("core", "features", "ui"):
+    _sub_p = str(_APP_ROOT / _sub)
+    if _sub_p not in sys.path:
+        sys.path.insert(0, _sub_p)
+
 import jarvis_config
 import jarvis_state as state_store
 import jarvis_file_dialog as file_dlg

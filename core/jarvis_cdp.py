@@ -19,7 +19,7 @@ import websockets
 
 DEFAULT_PORT = int(os.getenv("JARVIS_CDP_PORT", "9222").strip() or "9222")
 HOST = "127.0.0.1"
-PROFILE_DIR = pathlib.Path(__file__).resolve().parent / ".jarvis_chrome_profile"
+PROFILE_DIR = pathlib.Path(__file__).resolve().parent.parent / ".jarvis_chrome_profile"
 
 SITE_SEARCH_URLS = {
     "amazon": "https://www.amazon.in/s?k={q}",

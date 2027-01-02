@@ -1,8 +1,15 @@
 import argparse
 import os
+import pathlib
 import sys
 import traceback
 from tkinter import messagebox
+
+_APP_ROOT = pathlib.Path(__file__).resolve().parent
+for _sub in ("core", "features", "ui"):
+    _sub_p = str(_APP_ROOT / _sub)
+    if _sub_p not in sys.path:
+        sys.path.insert(0, _sub_p)
 
 import jarvis_config
 
