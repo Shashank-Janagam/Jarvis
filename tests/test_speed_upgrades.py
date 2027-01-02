@@ -190,7 +190,7 @@ class TestPlannerGroqAndPureDom(unittest.TestCase):
         self.assertEqual(res, {"reply": "Hi!"})
 
     def test_pure_dom_step_skips_screenshot_even_when_unverified(self):
-        planner_src = pathlib.Path("jarvis_planner.py").read_text(encoding="utf-8")
+        planner_src = pathlib.Path("core/jarvis_planner.py").read_text(encoding="utf-8")
         self.assertIn("need_shot = (", planner_src)
         block = planner_src.split("need_shot = (", 1)[1].split("force_vision = False", 1)[0]
         self.assertNotIn("last_step_unverified", block)
@@ -262,7 +262,7 @@ class TestDesktopAndExtensionSpeedups(unittest.TestCase):
         self.assertIn("NEVER refuse `<canvas>` seat maps in Drive mode", src)
         self.assertIn("Ctrl+F search FIRST", src)
         self.assertIn("press_hotkey(['ctrl', 'f'])", src)
-        cdp_src = pathlib.Path("jarvis_cdp.py").read_text(encoding="utf-8")
+        cdp_src = pathlib.Path("core/jarvis_cdp.py").read_text(encoding="utf-8")
         self.assertIn("pass target='<theater/venue/item name>'", cdp_src)
         js_src = pathlib.Path("chrome_extension/background.js").read_text(encoding="utf-8")
         self.assertIn("scrolled_to_target: true", js_src)
@@ -443,7 +443,7 @@ class TestDesktopAndExtensionSpeedups(unittest.TestCase):
         self.assertTrue(jcv.is_seat_map_window("Mysaa Movie Showtimes - Google Chrome"))
         self.assertFalse(jcv.is_seat_map_window("Notepad"))
 
-        st_src = pathlib.Path("jarvis_state.py").read_text(encoding="utf-8")
+        st_src = pathlib.Path("core/jarvis_state.py").read_text(encoding="utf-8")
         self.assertIn("ONLY to casual conversation and the final reply", st_src)
         self.assertIn("NEVER roast, joke, scold, or narrate intermediate steps", st_src)
 

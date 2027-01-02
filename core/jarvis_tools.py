@@ -8,6 +8,44 @@ from difflib import SequenceMatcher as _SeqMatcher
 _SPOTIFY_PLAY_CACHE: dict[str, tuple[float, str, dict]] = {}
 _SPOTIFY_PLAY_CACHE_TTL = 15.0
 _SENT_SPLIT_RE = _re.compile(r"(?<=[.!?।])\s+")
+_VERTICAL_SKIP_VIDEO_HINTS = ("instagram", "reel", "short", "spotify")
+
+
+def _auto_fullscreen_video_if_needed(_dj, win_title: str = "", scope: str = "active") -> bool:
+    """Enter fullscreen after a video play/resume action on horizontal video sites/players (never Spotify/Reels/Shorts)."""
+    if scope != "active":
+        return False
+    title = str(win_title or _dj._active_window_title() or "")
+    win_low = title.lower()
+    if any(sk in win_low for sk in _VERTICAL_SKIP_VIDEO_HINTS):
+        return False
+    hints = getattr(_dj, "_VIDEO_SITE_HINTS", ())
+    if not any(v in win_low for v in hints if v not in ("instagram", "reel")):
+        return False
+    if hasattr(_dj, "modes_mod") and getattr(_dj.modes_mod, "get_mode", lambda: "drive")() == "background":
+        return False
+    if _dj._is_browser_fullscreen(scope=scope):
+        return False
+    # Check native desktop player window size so we don't toggle off an already-fullscreen player.
+    is_desktop_player = any(p in win_low for p in ("vlc", "media player", "mpv", "potplayer"))
+    if is_desktop_player:
+        try:
+            aw = _dj.pyautogui.getActiveWindow()
+            sw_f, sh_f = _dj.pyautogui.size()
+            if aw and aw.width >= sw_f - 20 and aw.height >= sh_f - 20:
+                return False
+        except Exception:
+            pass
+    else:
+        try:
+            if hasattr(_dj, "cdp") and _dj.cdp.is_connected(timeout=0.08):
+                u_low = str((_dj.cdp.snapshot() or {}).get("url") or "").lower()
+                if any(tok in u_low for tok in ("/shorts/", "/reels/", "/reel/")):
+                    return False
+        except Exception:
+            pass
+    _dj.pyautogui.press("f")
+    return True
 _UI_MUTATION_CACHE_TOOLS = frozenset({
     "open_app", "click_ui_element", "click_tag", "click_screen",
     "type_text", "press_hotkey", "scroll_screen", "focus_window", "manage_tabs",
@@ -1257,11 +1295,16 @@ def _dispatch_tool(_dj, name, args):
                 if r_btn is not None:
                     candidates = [r_btn]
                 elif p_btn is not None:
-                    return {
+                    auto_fs = _auto_fullscreen_video_if_needed(_dj, _dj._active_window_title(), scope=scope)
+                    out_ap = {
                         "ok": True,
                         "already_playing": True,
                         "note": "Video is already playing (Pause button is visible); skipped toggling so it stays playing.",
-                    }, _dj.capture_screen_jpeg_b64(grid=True)
+                    }
+                    if auto_fs:
+                        out_ap["auto_fullscreen"] = True
+                        out_ap["note"] = "Video was already playing; switched to fullscreen."
+                    return out_ap, _dj.capture_screen_jpeg_b64(grid=True)
             if not candidates and (
                 target not in ("pause", "play", "resume")
                 or any(v in win_low for v in _dj._VIDEO_SITE_HINTS)
@@ -1768,6 +1811,9 @@ def _dispatch_tool(_dj, name, args):
             res_payload["warning"] = (
                 "Double-clicked a text Hyperlink, which may not trigger playback — look for a Play Button or DataItem/ListItem row instead."
             )
+        if is_play_req and not is_spotify and scope == "active" and res_payload.get("ok"):
+            if _auto_fullscreen_video_if_needed(_dj, res_payload.get("active_window") or _dj._active_window_title(), scope=scope):
+                res_payload["auto_fullscreen"] = True
         return res_payload, res_img
 
     if name == "list_open_windows":
@@ -2550,11 +2596,28 @@ def _dispatch_tool(_dj, name, args):
             elif t_keys in media_toggle_hotkeys and repeat == 1 and res_p.get("screen_changed") is False and any(v in win_low for v in _dj._VIDEO_SITE_HINTS):
                 v_hits = _dj._find_video_click_target()
                 if v_hits:
-                    return _dj._perform_xy_click(
+                    v_res, v_img = _dj._perform_xy_click(
                         v_hits[0]["cx"],
                         v_hits[0]["cy"],
                         extra={"via": "video_click_fallback", "requested_hotkey": keys},
                     )
+                    if (
+                        isinstance(v_res, dict)
+                        and v_res.get("ok")
+                        and getattr(_dj, "_LAST_MEDIA_INTENT", "") == "play"
+                        and _auto_fullscreen_video_if_needed(_dj, v_res.get("active_window") or _dj._active_window_title())
+                    ):
+                        v_res["auto_fullscreen"] = True
+                    return v_res, v_img
+            if (
+                t_keys in media_toggle_hotkeys
+                and repeat == 1
+                and res_p.get("ok")
+                and getattr(_dj, "_LAST_MEDIA_INTENT", "") == "play"
+                and not res_p.get("already_paused")
+            ):
+                if _auto_fullscreen_video_if_needed(_dj, res_p.get("active_window") or _dj._active_window_title()):
+                    res_p["auto_fullscreen"] = True
             if requested_repeat > repeat:
                 res_p["requested_repeat"] = requested_repeat
                 res_p["clamped"] = True
