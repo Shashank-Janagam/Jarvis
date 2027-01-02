@@ -13,6 +13,38 @@ REFERENCE = ("I can use apps and the web, research, write and edit, "
 
 
 class CaptionTests(unittest.TestCase):
+    def test_contrast_reverses_background_ink_and_dot_during_reveal(self):
+        from PIL import Image
+        for background, surface, ink in ((255, 19, 250), (0, 255, 0)):
+            with patch.object(c.layered_window, "screen_luma", return_value=Image.new("L", (300, 100), background)):
+                dark = c.CardContrast(((-100, 0, 200, 100),)).dark[0]
+            for reveal in (0, 180, None):
+                frame = overlay.render_caption(REFERENCE, reveal, dark=dark)
+                self.assertEqual(frame.getpixel((50, 50))[0], surface)
+                self.assertEqual(frame.getpixel((1006, frame.height - 56))[0], surface)
+                if reveal != 0:
+                    self.assertIn(ink, frame.crop((42, 36, 180, 85)).getchannel("R").getextrema())
+
+    def test_ongoing_samples_exclude_visible_card_and_resist_flicker(self):
+        from PIL import Image
+        from concurrent.futures import Future
+        boxes = ((10, 20, 310, 120),)
+        scene = Image.new("L", (300, 100), 255)
+        scene.paste(0, (0, 10, 300, 90))
+        with patch.object(c.layered_window, "screen_luma", side_effect=lambda *args: scene.copy()):
+            contrast = c.CardContrast(boxes, edges_only=True)
+            self.assertEqual(contrast.dark, (True,))
+        for level, expected in ((130, True), (20, False), (132, False), (245, True)):
+            contrast._boxes = boxes
+            contrast._pending = Future()
+            contrast._pending.set_result((level,))
+            contrast.refresh(boxes)
+            self.assertEqual(contrast.dark, (expected,))
+
+    def test_background_read_failure_keeps_caption_available(self):
+        with patch.object(c.layered_window, "screen_luma", side_effect=OSError("locked")):
+            self.assertEqual(c.CardContrast(((0, 0, 100, 100),)).dark, (False,))
+
     def test_reference_geometry_and_detached_dot(self):
         bg, _, _, spans, end, full = overlay._caption_parts(REFERENCE)
         self.assertEqual(len(spans), 3)

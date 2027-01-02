@@ -6,6 +6,10 @@ from tkinter import messagebox
 
 import jarvis_config
 
+if "--native-host" in sys.argv[1:]:
+    import jarvis_native_host
+    raise SystemExit(jarvis_native_host.run_stdio_loop())
+
 jarvis_config.setup_windowless_logging()
 
 
@@ -28,10 +32,7 @@ def launch():
         out = []
         try:
             t0 = time.monotonic()
-            from jarvis_speech import Recognizer
-            decoder = Recognizer()
-            decoder.feed(bytes(2048))
-            out.append("Local speech ready")
+            out.append("Speech: Gemini Live online / typing-only offline (Vosk removed)")
             apps = desktop_jarvis._get_start_apps(force_refresh=True)
             out.append(f"_get_start_apps: {len(apps)} items in {time.monotonic()-t0:.2f}s")
             for q in ("PowerPoint", "Antigravity", "Antigravity IDE", "Spotify"):
@@ -49,40 +50,63 @@ def launch():
         diag_path.write_text("\n".join(out) + "\n", encoding="utf-8")
         return
 
-    # Show first-run API key UI immediately before importing heavy runtime modules.
-    if not jarvis_config.ensure_api_keys(force=args.setup):
-        return
+    # First-run 3-step onboarding wizard (API keys -> allowed folders -> Chrome extension auto-pair).
+    import jarvis_state
+    if not jarvis_state.STATE.is_enabled():
+        jarvis_state.STATE.enable()
+    if args.setup:
+        if not jarvis_config.ensure_api_keys(force=True):
+            return
+    else:
+        import jarvis_onboarding
+        if jarvis_onboarding.needs_onboarding():
+            jarvis_onboarding.show_onboarding_wizard()
+            if not jarvis_config.load_gemini_keys():
+                return
+        elif not jarvis_config.ensure_api_keys(force=False):
+            return
 
-    import threading
     import desktop_jarvis
+    import jarvis_hotkeys
     from overlay import Overlay, Session, run_session
 
-    threading.Thread(target=desktop_jarvis._ensure_ocr_worker, daemon=True).start()
-    desktop_jarvis.init_persistent_state()
-    if desktop_jarvis.EXT_BRIDGE.start():
-        print(f"[EXT] Listening on ws://127.0.0.1:{desktop_jarvis.EXT_BRIDGE.port} for Jarvis DOM Bridge extension.", flush=True)
-    if os.getenv("JARVIS_AUTO_MONITOR", "1").strip() != "0":
-        desktop_jarvis.SCREEN_MONITOR.start(
-            desktop_jarvis,
-            auto_skip_ads=True,
-            skip_intros=True,
-            auto_dismiss_popups=True,
-            proactive_alerts=True,
-            poll_seconds=1.5,
-        )
-        print("[MONITOR] Continuous background monitoring ACTIVE (ads, intros, safe popups, alerts, custom rules).", flush=True)
+    desktop_jarvis.init_persistent_state(defer_services=True)
 
     if not args.model:
         args.model = os.getenv("GEMINI_LIVE_MODEL", desktop_jarvis.MODEL).strip() or desktop_jarvis.MODEL
 
     ui = Overlay(args, Session, run_session)
+
+    def _on_double_esc():
+        desktop_jarvis.emergency_stop("Double-tap Esc")
+        def _ui_clear():
+            bar = getattr(ui, "_input_bar", None)
+            if bar is not None and bar.is_open():
+                bar.close()
+        try:
+            ui.root.after(0, _ui_clear)
+        except Exception:
+            pass
+
+    kill_switch = jarvis_hotkeys.DoubleEscKillSwitch(_on_double_esc)
+    kill_switch.start()
+    hotkeys = jarvis_hotkeys.GlobalHotkeyManager(
+        on_toggle_mic=lambda: ui.root.after(0, lambda: ui._activate_zone("mic")),
+        on_summon_input=lambda: ui.root.after(0, ui._toggle_input_bar),
+        on_toggle_pause=lambda: ui.root.after(0, ui.toggle_pause),
+    )
+    hotkeys.start()
     try:
         ui.start()
         ui.run()
     finally:
+        kill_switch.stop()
+        hotkeys.stop()
         desktop_jarvis.APP_EXIT.set()
         desktop_jarvis.SCREEN_MONITOR.stop()
         desktop_jarvis.EXT_BRIDGE.stop()
+        desktop_jarvis.clip_hist.HISTORY.stop_monitor()
+        desktop_jarvis.routines.SCHEDULER.stop()
         desktop_jarvis.file_index.INDEX.stop_watcher()
         desktop_jarvis.state_store.STATE.save_now()
         desktop_jarvis._stop_ocr_worker()

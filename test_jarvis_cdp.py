@@ -37,6 +37,12 @@ class CdpTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         nav.assert_called_once_with("https://www.amazon.in/s?k=shoes", port=cdp.DEFAULT_PORT)
 
+        with patch.object(cdp, "is_connected", return_value=False), \
+             patch.object(cdp, "navigate", return_value={"ok": True}) as nav:
+            res_bms = cdp.search("bookmyshow", "Mysaa")
+        self.assertTrue(res_bms["ok"])
+        nav.assert_called_once_with("https://in.bookmyshow.com", port=cdp.DEFAULT_PORT)
+
     def test_cdp_click_and_snapshot_when_disconnected(self):
         with patch.object(cdp, "is_connected", return_value=False):
             self.assertFalse(cdp.snapshot()["ok"])

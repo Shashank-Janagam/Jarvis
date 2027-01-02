@@ -71,7 +71,7 @@ _WAVE_PATTERNS = (
 
 
 @lru_cache(maxsize=64)
-def _session_pill(label, wave_idx: int = 0, send_mode: bool = False, blank_text: bool = False):
+def _session_pill(label, wave_idx: int = 0, send_mode: bool = False, blank_text: bool = False, conn_dot: str = ""):
     w_px, h_px = SESSION_PILL_W * SCALE, SESSION_PILL_H * SCALE
     pill = Image.new("RGBA", (w_px, h_px))
     pen = ImageDraw.Draw(pill)
@@ -117,7 +117,14 @@ def _session_pill(label, wave_idx: int = 0, send_mode: bool = False, blank_text:
 
     # Left label ('Talk or type' or active status); omitted while inline tk.Entry sits on top
     if not blank_text and label:
-        max_tw = (bx1 - 14 * SCALE - 26 * SCALE - 18 * SCALE) - 20 * SCALE
+        text_x = 20 * SCALE
+        if conn_dot:
+            dr = 4.2 * SCALE
+            dcx = 18 * SCALE
+            dcy = h_px // 2
+            pen.ellipse((dcx - dr, dcy - dr, dcx + dr, dcy + dr), fill=conn_dot)
+            text_x = 30 * SCALE
+        max_tw = (bx1 - 14 * SCALE - 26 * SCALE - 18 * SCALE) - text_x
         wdir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
         font_file = str(wdir / "segoeui.ttf") if (wdir / "segoeui.ttf").is_file() else "segoeui.ttf"
         for size in (19, 18, 17, 16, 15, 14, 13):
@@ -126,7 +133,7 @@ def _session_pill(label, wave_idx: int = 0, send_mode: bool = False, blank_text:
                 break
         while label and font.getlength(label) > max_tw:
             label = label[:-2] + "…" if len(label) > 1 else ""
-        pen.text((20 * SCALE, h_px // 2 - round(0.5 * SCALE)), label, font=font, fill="#d0d0d4", anchor="lm")
+        pen.text((text_x, h_px // 2 - round(0.5 * SCALE)), label, font=font, fill="#d0d0d4", anchor="lm")
     return pill.resize((SESSION_PILL_W, SESSION_PILL_H), Image.Resampling.LANCZOS)
 
 
@@ -440,7 +447,7 @@ def _audio_button(kind, muted, hovered):
     return canvas.resize((56, 56), Image.Resampling.LANCZOS)
 
 
-def render_frame(width, state, live, muted=True, mic_muted=False, hover_btn=None, progress=None, bounce_y=0.0, blink=0.0, implode=0.0, layout: str = "center", mode: str = "command", net_slow: bool = False, typing_open: bool = False, typing_has_text: bool = False, wave_idx: int = 0):
+def render_frame(width, state, live, muted=True, mic_muted=False, hover_btn=None, progress=None, bounce_y=0.0, blink=0.0, implode=0.0, layout: str = "center", mode: str = "command", net_slow: bool = False, typing_open: bool = False, typing_has_text: bool = False, wave_idx: int = 0, conn_state: str = ""):
     if progress is None:
         progress = 1.0 if width > WIDTH else 0.0
     progress = max(0.0, min(1.08, float(progress)))
@@ -454,7 +461,9 @@ def render_frame(width, state, live, muted=True, mic_muted=False, hover_btn=None
 
     icon_x = cfg["icon_x"] if width == EXPANDED_WIDTH else (mid - WIDTH // 2)
     if active and not implode:
-        if net_slow:
+        if state in ("Connecting", "Offline"):
+            label = state
+        elif net_slow:
             label = "Slow connection"
         elif mic_muted and state == "Listening":
             label = "Mic muted"
@@ -462,10 +471,12 @@ def render_frame(width, state, live, muted=True, mic_muted=False, hover_btn=None
             label = "Talk or type"
         else:
             label = state
+        eff_conn = conn_state or (state if state in ("Connecting", "Offline") else "")
+        conn_dot = "#f5a623" if eff_conn == "Connecting" else ("#898991" if eff_conn == "Offline" else ("#39c97c" if eff_conn == "Connected" else ""))
         pill_x = icon_x + WIDTH // 2 - SESSION_PILL_W // 2
-        eff_wave = 5 if (mic_muted and state == "Listening") else wave_idx
+        eff_wave = 5 if ((mic_muted and state == "Listening") or state == "Offline") else wave_idx
         frame.alpha_composite(
-            _session_pill(label, wave_idx=eff_wave, send_mode=bool(typing_has_text), blank_text=bool(typing_open)),
+            _session_pill(label, wave_idx=eff_wave, send_mode=bool(typing_has_text), blank_text=bool(typing_open), conn_dot=conn_dot),
             (pill_x, CONTROL_Y - SESSION_PILL_H // 2),
         )
     if progress > 0 and not implode:
@@ -629,8 +640,9 @@ _CAPTION_INK = (0, 0, 0)
 
 
 @lru_cache(maxsize=64)
-def _caption_card_bg(card_w: int, card_h: int, margin: int = 12, dot: int = 34, gap: int = 17) -> Image.Image:
-    """Build and cache the antialiased white rounded card + shadow + detached right dot."""
+def _caption_card_bg(card_w: int, card_h: int, margin: int = 12, dot: int = 34,
+                     gap: int = 17, color: str = "white") -> Image.Image:
+    """Shared antialiased floating card, shadow and optional detached right dot."""
     w, h = card_w + 2 * margin + gap + dot, card_h + 2 * margin
     scale = 3
     shape = Image.new("L", (w * scale, h * scale))
@@ -638,16 +650,17 @@ def _caption_card_bg(card_w: int, card_h: int, margin: int = 12, dot: int = 34, 
     def box(x, y, width, height):
         return (x * scale, y * scale, (x + width) * scale - 1, (y + height) * scale - 1)
     draw.rounded_rectangle(box(margin, margin, card_w, card_h), min(40, card_h // 2) * scale, fill=255)
-    dot_y = margin + card_h - min(61, (card_h + dot) // 2)
-    draw.ellipse(box(margin + card_w + gap, dot_y, dot, dot), fill=255)
+    if dot:
+        dot_y = margin + card_h - min(61, (card_h + dot) // 2)
+        draw.ellipse(box(margin + card_w + gap, dot_y, dot, dot), fill=255)
     shape = shape.resize((w, h), Image.Resampling.LANCZOS)
     shadow = Image.new("L", (w, h))
     shadow.paste(shape, (0, 3))
     card_bg = Image.new("RGBA", (w, h))
     card_bg.putalpha(shadow.filter(ImageFilter.GaussianBlur(5)).point(lambda v: round(v * .19)))
-    white = Image.new("RGBA", (w, h), "white")
-    white.putalpha(shape)
-    card_bg.alpha_composite(white)
+    surface = Image.new("RGBA", (w, h), color)
+    surface.putalpha(shape)
+    card_bg.alpha_composite(surface)
     return card_bg
 
 
@@ -716,13 +729,26 @@ def render_caption(
     max_lines: int = 5,
     min_card_w: int = 0,
     min_card_h: int = 0,
+    *,
+    dark: bool = False,
 ) -> Image.Image:
-    """Render clean white rounded caption card, optionally at an intermediate letter-by-letter reveal offset."""
+    """Render either caption palette using the same shaped text and reveal mask."""
     card_bg, m_arr, (tx, ty), spans, reveal_end, full_card = _caption_parts(
         text, max_width, max_lines, min_card_w, min_card_h
     )
-    if not spans or reveal_px is None or reveal_px >= reveal_end:
+    if not spans:
         return full_card
+    ink = (*_CAPTION_INK, 255)
+    if dark:
+        card_bg = _caption_card_bg(card_bg.width - 75, card_bg.height - 24,
+                                   color=jarvis_caption.DARK_CARD)
+        ink = jarvis_caption.LIGHT_INK
+    if reveal_px is None or reveal_px >= reveal_end:
+        if not dark:
+            return full_card
+        out = card_bg.copy()
+        out.paste(ink, (tx, ty), Image.fromarray(m_arr))
+        return out
 
     rem = max(0.0, float(reveal_px))
     if rem <= 0.0:
@@ -743,7 +769,7 @@ def render_caption(
         rem -= lw
 
     out = card_bg.copy()
-    out.paste((*_CAPTION_INK, 255), (tx, ty), Image.fromarray(vis_arr, mode="L"))
+    out.paste(ink, (tx, ty), Image.fromarray(vis_arr, mode="L"))
     return out
 
 
@@ -832,6 +858,7 @@ class Overlay:
         self.last_frame = None
         self._cap_anchor = None
         self._cap_layout = None
+        self._cap_contrast = None
         self._cap_seq = 0
         self._cap_text = ""
         self._cap_done = True
@@ -850,6 +877,8 @@ class Overlay:
         layered_window.set_app_user_model_id("Jarvis.Beta.DesktopAssistant")
         root = self.root = tk.Tk()
         root.title("Jarvis")
+        import hologram_host
+        hologram_host.attach_overlay(self)
         self._icon_path = None
         try:
             ico = jarvis_config.resource_path("cloud.ico")
@@ -916,32 +945,59 @@ class Overlay:
         cur_state = ""
         if self.session:
             cur_state = "Stopping" if self.session.stop.is_set() else self.session.state
-            if cur_state == "Listening" and hasattr(self.session, "is_watching") and self.session.is_watching():
+            cur_conn = self.session.get_connection_state() if hasattr(self.session, "get_connection_state") else "Connected"
+            if cur_state != "Stopping" and cur_conn in ("Connecting", "Offline"):
+                cur_state = cur_conn
+            elif cur_state == "Listening" and hasattr(self.session, "is_watching") and self.session.is_watching():
                 cur_state = "Watching"
         dj = sys.modules.get("desktop_jarvis")
         watch_cnt = 0
         rem_cnt = 0
+        op_badge = ""
+        goal_paused = False
         if dj is not None:
             if hasattr(dj, "active_watch_count"):
                 watch_cnt = int(dj.active_watch_count())
             if hasattr(dj, "routines"):
                 rem_cnt = len(dj.routines.SCHEDULER.list_reminders().get("reminders") or [])
-        badge = f"{watch_cnt} watch" if watch_cnt else (cur_state or "Idle")
+            if hasattr(dj, "get_operating_mode") and hasattr(dj, "modes_mod"):
+                op_m = dj.get_operating_mode()
+                if op_m != "drive":
+                    op_badge = dj.modes_mod.MODE_BADGES.get(op_m, op_m.upper())
+            if hasattr(dj, "is_goal_paused"):
+                goal_paused = bool(dj.is_goal_paused())
+        if goal_paused:
+            cur_state = "Paused"
+        badge = "Goal paused" if goal_paused else (f"Watching · {watch_cnt}" if watch_cnt else (f"Connected · {cur_state}" if (self.session and cur_state not in ("Connecting", "Offline", "Stopping", "")) else (cur_state or "Idle")))
+        if op_badge:
+            badge = f"{op_badge} · {badge}"
         items = [
-            {"label": "Settings & Memory...", "icon": "settings", "command": self._open_settings},
-            {"label": "Clipboard History...", "icon": "clipboard", "command": self._open_clipboard_history},
-            {"label": "Reminders & Routines...", "icon": "clock", "badge": str(rem_cnt) if rem_cnt else "", "command": self._open_reminders},
-            {"label": "Notifications Summary...", "icon": "bell", "command": self._open_notifications},
-            {"label": "Type Command...", "icon": "keyboard", "command": self._toggle_input_bar},
-            {"label": "Take Screenshot", "icon": "camera", "command": self._take_screenshot},
-            {"label": "Stop Active Task", "icon": "stop", "command": self._stop_active_task},
+            {"label": "Type a command", "icon": "keyboard", "command": self._toggle_input_bar},
+            {"label": "Take screenshot", "icon": "camera", "command": self._take_screenshot},
+        ]
+        if goal_paused:
+            items.append({"label": "Resume task", "icon": "play", "command": self._resume_active_task})
+        items += [
+            {"label": "Stop task", "icon": "stop", "command": self._stop_active_task,
+             "disabled": not self.session or cur_state == "Stopping"},
             {"separator": True},
-            {"label": "About Jarvis-Beta", "icon": "info", "command": self._open_about},
-            {"label": "Update API Keys...", "icon": "key", "command": self._open_key_setup},
+            {"label": "Recent files", "icon": "folder", "command": self._open_recent_files},
+            {"label": "Clipboard history", "icon": "clipboard", "command": self._open_clipboard_history},
+            {"label": "Reminders & routines", "icon": "clock", "badge": str(rem_cnt) if rem_cnt else "", "command": self._open_reminders},
+            {"label": "Notifications", "icon": "bell", "command": self._open_notifications},
+            {"separator": True},
+            {"label": "Settings", "icon": "settings", "command": self._open_settings},
+            {"label": "API keys", "icon": "key", "command": self._open_key_setup},
+            {"label": "About Jarvis", "icon": "info", "command": self._open_about},
             {"separator": True},
             {"label": "Quit Jarvis", "icon": "quit", "danger": True, "command": self.quit},
         ]
         self._context_menu.show(event.x_root, event.y_root, items, status_text=cur_state, badge_text=badge)
+
+    def _open_recent_files(self):
+        if not self.closing:
+            import hologram_host
+            hologram_host.show_hologram({}, dj=sys.modules.get("desktop_jarvis"))
 
     def _open_clipboard_history(self):
         if self.closing:
@@ -995,6 +1051,10 @@ class Overlay:
     def _stop_active_task(self):
         if self.session and hasattr(self.session, "stop_active_task"):
             self.session.stop_active_task()
+
+    def _resume_active_task(self):
+        if self.session and hasattr(self.session, "resume_active_task"):
+            self.session.resume_active_task()
         self.draw(self.session.state if self.session else "")
 
     def _input_rect(self) -> tuple[int, int, int, int]:
@@ -1002,6 +1062,65 @@ class Overlay:
         cfg = _layout_coords(self.layout, bool(self.session))
         pill_left = self.left + cfg["icon_cx"] - SESSION_PILL_W // 2
         return pill_left + 19, self.top + CONTROL_Y - 14, SESSION_PILL_W - 74, 28
+
+    @staticmethod
+    def _is_jarvis_window_hwnd(hwnd: int) -> bool:
+        if not hwnd:
+            return False
+        try:
+            u32 = ct.windll.user32
+            root_h = u32.GetAncestor(hwnd, 3) or hwnd
+            buf = ct.create_unicode_buffer(128)
+            u32.GetWindowTextW(root_h, buf, 128)
+            return buf.value.strip().lower() in ("jarvis", "jarviscaption", "jarvisactionring", "jarvis input")
+        except Exception:
+            return False
+
+    def _top_external_hwnd(self) -> int:
+        try:
+            u32 = ct.windll.user32
+            fg = u32.GetForegroundWindow()
+            if fg and not self._is_jarvis_window_hwnd(fg):
+                return int(fg)
+            cur = fg or getattr(self, "hwnd", 0)
+            GWL_EXSTYLE = -20
+            WS_EX_TOOLWINDOW = 0x00000080
+            for _ in range(64):
+                cur = u32.GetWindow(cur, 2)  # GW_HWNDNEXT
+                if not cur:
+                    break
+                if not u32.IsWindowVisible(cur) or u32.IsIconic(cur):
+                    continue
+                if self._is_jarvis_window_hwnd(cur):
+                    continue
+                ex = u32.GetWindowLongW(cur, GWL_EXSTYLE)
+                if ex & WS_EX_TOOLWINDOW:
+                    continue
+                buf = ct.create_unicode_buffer(160)
+                u32.GetWindowTextW(cur, buf, 160)
+                title = buf.value.strip()
+                if not title or title.lower() in ("program manager", "windows input experience"):
+                    continue
+                return int(cur)
+        except Exception:
+            pass
+        return 0
+
+    def _restore_external_focus(self) -> None:
+        prev = int(getattr(self, "_prev_fg_hwnd", 0) or 0)
+        self._prev_fg_hwnd = 0
+        if not prev:
+            return
+        try:
+            u32 = ct.windll.user32
+            cur_fg = u32.GetForegroundWindow()
+            # Only return focus if Jarvis itself currently holds foreground (never steal from a newly clicked app).
+            if cur_fg and not self._is_jarvis_window_hwnd(cur_fg):
+                return
+            if u32.IsWindow(prev) and u32.IsWindowVisible(prev) and not u32.IsIconic(prev):
+                u32.SetForegroundWindow(prev)
+        except Exception:
+            pass
 
     def _toggle_input_bar(self):
         if self.closing:
@@ -1014,6 +1133,7 @@ class Overlay:
         if bar.is_open():
             bar.close()
         else:
+            self._prev_fg_hwnd = self._top_external_hwnd()
             self.typing_open = True
             self.typing_has_text = False
             self.last_frame = None
@@ -1039,6 +1159,7 @@ class Overlay:
                 self.draw(self.session.state if self.session else "")
             except Exception:
                 pass
+        self._restore_external_focus()
 
     def _on_user_text_submit(self, text: str):
         clean = " ".join(str(text or "").split())
@@ -1052,12 +1173,34 @@ class Overlay:
             dj = sys.modules.get("desktop_jarvis")
             if dj is not None and hasattr(dj, "submit_user_text"):
                 dj.submit_user_text(clean)
+        bar = getattr(self, "_input_bar", None)
+        if bar is not None and bar.is_open():
+            bar.close()
 
     def _open_settings(self):
         if self.closing:
             return
         import jarvis_settings_ui
         jarvis_settings_ui.open_settings_window(parent=self.root, overlay=self)
+
+    def _show_file_matches(self, payload: dict):
+        if self.closing or not isinstance(payload, dict):
+            return
+        popup = getattr(self, "_file_matches_popup", None)
+        if popup is None:
+            import jarvis_file_matches_ui
+            import jarvis_file_index
+            popup = self._file_matches_popup = jarvis_file_matches_ui.FileMatchesPopup(
+                parent=self.root,
+                on_open_file=lambda p: jarvis_file_index.INDEX.open_file(p),
+            )
+        anchor = (self.left, self.top, EXPANDED_WIDTH if self.expanded else WIDTH, HEIGHT)
+        popup.show(
+            query=str(payload.get("query") or ""),
+            matches=list(payload.get("matches") or []),
+            total_matches=payload.get("total_matches"),
+            anchor_rect=anchor,
+        )
 
     def _open_about(self):
         if self.closing:
@@ -1101,15 +1244,18 @@ class Overlay:
         half = (PILL_WIDTH // 2 if self.expanded else SESSION_PILL_W // 2) if self.session else WIDTH // 2 + round(4 * self.anim)
         return cx - half, cx + half
 
-    def _present_reply(self, card):
+    def _reply_position(self, size):
         left, right = self._visible_x_span()
         logo = (left - 8, self.top, right + 8, self.top + HEIGHT)
         reserved = None
         if self._cap_turn_streaming and self._cap_anchor is not None:
             work_h = self._cap_anchor.work[3] - self._cap_anchor.work[1] - 16
-            res_h = max(card.height, min(58 * self._cap_anchor.lines + 52, work_h))
+            res_h = max(size[1], min(58 * self._cap_anchor.lines + 52, work_h))
             reserved = (self._cap_anchor.width, res_h)
-        x, y, w, h = self._cap_layout.place(card.size, logo, reserved_size=reserved)
+        return self._cap_layout.place(size, logo, reserved_size=reserved)
+
+    def _present_reply(self, card, position=None):
+        x, y, w, h = position or self._reply_position(card.size)
         if card.size != (w, h):
             card = card.resize((w, h), Image.Resampling.LANCZOS)
         layered_window.present(self.caption_hwnd, card, x, y)
@@ -1167,6 +1313,17 @@ class Overlay:
 
         self.worker = threading.Thread(target=run, name="Jarvis", daemon=True)
         self.worker.start()
+
+    def toggle_pause(self):
+        if self.closing:
+            return
+        if self.session:
+            if not self.session.stop.is_set():
+                self.session.stop.set()
+                print("[HOTKEY] Paused Jarvis (Alt+Space).", flush=True)
+        else:
+            self.start()
+            print("[HOTKEY] Resumed Jarvis (Alt+Space).", flush=True)
 
     def quit(self):
         if jarvis_state.STATE.is_enabled():
@@ -1331,6 +1488,7 @@ class Overlay:
             self.vis_width += 1
         cur_mode = self.session.get_mode() if (self.session and hasattr(self.session, "get_mode")) else "command"
         cur_slow = self.session.is_network_slow() if (self.session and hasattr(self.session, "is_network_slow")) else False
+        cur_conn = self.session.get_connection_state() if (self.session and hasattr(self.session, "get_connection_state")) else ""
         frame = render_frame(
             EXPANDED_WIDTH, state, self.live, self.muted, self.mic_muted,
             self.hover_btn, progress=ease, bounce_y=self._bounce_y, blink=blink, implode=implode, layout=self.layout,
@@ -1338,6 +1496,7 @@ class Overlay:
             typing_open=bool(getattr(self, "typing_open", False)),
             typing_has_text=bool(getattr(self, "typing_has_text", False)),
             wave_idx=int(getattr(self, "_wave_idx", 0)),
+            conn_state=cur_conn,
         )
         self._last_frame_img = frame
         layered_window.present(self.hwnd, frame, self.left, self.top)
@@ -1350,6 +1509,19 @@ class Overlay:
             if open_ev is not None and open_ev.is_set():
                 open_ev.clear()
                 self._open_settings()
+            pop_fm = getattr(dj, "_pop_latest_file_matches", None)
+            if callable(pop_fm):
+                try:
+                    fm_payload = pop_fm(respect_delay=True)
+                except TypeError:
+                    fm_payload = pop_fm()
+                if fm_payload is not None:
+                    if fm_payload.get("close"):
+                        fm_pop = getattr(self, "_file_matches_popup", None)
+                        if fm_pop is not None:
+                            fm_pop.close()
+                    else:
+                        self._show_file_matches(fm_payload)
         if self.session and dj is not None and getattr(dj, "APP_EXIT", None) is not None and dj.APP_EXIT.is_set():
             if self._implode_start is None:
                 self._implode_start = now
@@ -1379,6 +1551,9 @@ class Overlay:
         implode_u = min(1.0, (now - self._implode_start) / self._implode_dur) if imploding else 0.0
         implode_done = (not imploding) or (implode_u >= 1.0)
         if self.closing and not self.worker and implode_done:
+            fm_pop = getattr(self, "_file_matches_popup", None)
+            if fm_pop is not None:
+                fm_pop.close()
             ring = getattr(self, "_action_ring", None)
             if ring is not None:
                 ring.destroy()
@@ -1451,9 +1626,14 @@ class Overlay:
             state = ""
             cur_mode = "command"
             cur_slow = False
+            cur_conn = ""
             if self.session:
                 state = "Stopping" if self.session.stop.is_set() else self.session.state
-                if state == "Listening" and hasattr(self.session, "is_watching") and self.session.is_watching():
+                if hasattr(self.session, "get_connection_state"):
+                    cur_conn = self.session.get_connection_state()
+                if state != "Stopping" and cur_conn in ("Connecting", "Offline"):
+                    state = cur_conn
+                elif state == "Listening" and hasattr(self.session, "is_watching") and self.session.is_watching():
                     state = "Watching"
                 if hasattr(self.session, "get_mode"):
                     cur_mode = self.session.get_mode()
@@ -1462,12 +1642,14 @@ class Overlay:
 
             if state in ("Speaking", "Working", "Replying"):
                 self._wave_idx = int(now * 6.5) % 5
+            elif state == "Connecting":
+                self._wave_idx = int(now * 3.0) % 3
             elif state in ("Listening", "Watching") and not self.mic_muted:
                 self._wave_idx = 0 if (int(now * 1.4) % 4) in (0, 2) else (1 if (int(now * 1.4) % 4) == 1 else 2)
             else:
                 self._wave_idx = 5
 
-            frame_key = (state, self.live, self.layout, cur_mode, cur_slow, round(self.anim, 3), round(self._bounce_y, 2), self.muted, self.mic_muted, bool(getattr(self, "typing_open", False)), bool(getattr(self, "typing_has_text", False)), self._wave_idx, self.hover_btn)
+            frame_key = (state, self.live, self.layout, cur_mode, cur_slow, cur_conn, round(self.anim, 3), round(self._bounce_y, 2), self.muted, self.mic_muted, bool(getattr(self, "typing_open", False)), bool(getattr(self, "typing_has_text", False)), self._wave_idx, self.hover_btn)
             if frame_key != self.last_frame:
                 self.draw(state)
                 self.last_frame = frame_key
@@ -1507,6 +1689,7 @@ class Overlay:
                             recent = getattr(self.session, "last_action_point", None)
                             self._cap_anchor = jarvis_caption.capture(recent, self._screen_size())
                             self._cap_layout = jarvis_caption.ReplyLayout(self._cap_anchor)
+                            self._cap_contrast = None
                             self._cap_last_draw = None
                         prev_total = self._cap_total_px
                         prev_lines = self._cap_prev_lines
@@ -1516,6 +1699,7 @@ class Overlay:
                             cap_txt, self._cap_anchor.width, self._cap_anchor.lines,
                             self._cap_turn_min_w, self._cap_turn_min_h,
                         )
+                        self._cap_size = c_bg.size
                         self._cap_turn_min_w = max(self._cap_turn_min_w, c_bg.width - 75)
                         self._cap_turn_min_h = max(self._cap_turn_min_h, c_bg.height - 24)
                         # If a top line scrolled off at max_lines, shift reveal offset instead of jumping/flashing.
@@ -1555,6 +1739,7 @@ class Overlay:
                 if cap_target == 0.0:
                     self._cap_text = ""
                     self._cap_layout = None
+                    self._cap_contrast = None
                     self._cap_reveal_px = 0.0
                     self._cap_reveal_vel = 0.0
                     self._cap_total_px = 0.0
@@ -1572,7 +1757,19 @@ class Overlay:
             if abs(slow_target - self._slow_alpha) < 0.015:
                 self._slow_alpha = slow_target
         reveal_key = round(self._cap_reveal_px) if self._cap_reveal_px < self._cap_total_px else -1
-        cap_key = (self._cap_text, round(self._cap_alpha, 2), round(self._slow_alpha, 2), reveal_key, self.left, self.top)
+        position = None
+        dark = False
+        if showing_reply and not pending:
+            position = self._reply_position(self._cap_size)
+            x, y, w, h = position
+            # Exclude the detached dot from the main card's brightness sample.
+            boxes = ((x, y, x + w - round(51 * w / self._cap_size[0]), y + h),)
+            if self._cap_contrast is None:
+                self._cap_contrast = jarvis_caption.CardContrast(boxes, edges_only=self._last_cap_card is not None)
+            else:
+                self._cap_contrast.refresh(boxes)
+            dark = self._cap_contrast.dark[0]
+        cap_key = (self._cap_text, round(self._cap_alpha, 2), round(self._slow_alpha, 2), reveal_key, self.left, self.top, dark)
         if not pending and cap_key != self._cap_last_draw:
             if not self.closing and not layered_window.is_valid(self.caption_hwnd):
                 try:
@@ -1597,12 +1794,13 @@ class Overlay:
                         self._cap_text, self._cap_reveal_px,
                         self._cap_anchor.width, self._cap_anchor.lines,
                         self._cap_turn_min_w, self._cap_turn_min_h,
+                        dark=dark,
                     )
                     if self._cap_alpha < 0.99:
                         card = card.copy()
                         card.putalpha(card.getchannel("A").point(lambda p: round(p * self._cap_alpha)))
                     self._last_cap_card = card
-                    self._present_reply(card)
+                    self._present_reply(card, position)
                 self._cap_last_draw = cap_key
             except OSError as exc:
                 if getattr(exc, "winerror", None) == 1400 and not self.closing:
@@ -1672,7 +1870,7 @@ class Session:
         self.stop = threading.Event()
         self.muted = muted
         self.mic_muted = mic_muted
-        self.state = "Listening"
+        self.state = "Connecting"
         self.error = None
         self._player = None
         self._cap_lock = threading.Lock()
@@ -1695,7 +1893,7 @@ class Session:
             return False
         dj = sys.modules.get("desktop_jarvis")
         if dj is not None and hasattr(dj, "submit_user_text"):
-            if self.state == "Listening":
+            if self.state in ("Listening", "Connecting"):
                 self.state = "Working"
             return bool(dj.submit_user_text(clean))
         return False
@@ -1723,6 +1921,18 @@ class Session:
             return dj.stop_active_task()
         return {"ok": True, "stopped_goal": False, "stopped_watch": False}
 
+    def resume_active_task(self) -> dict:
+        dj = sys.modules.get("desktop_jarvis")
+        if dj is not None and hasattr(dj, "resume_active_goal"):
+            return dj.resume_active_goal()
+        return {"ok": False, "resumed": False}
+
+    def is_goal_paused(self) -> bool:
+        dj = sys.modules.get("desktop_jarvis")
+        if dj is not None and hasattr(dj, "is_goal_paused"):
+            return bool(dj.is_goal_paused())
+        return False
+
     def is_watching(self) -> bool:
         dj = sys.modules.get("desktop_jarvis")
         if dj is not None and getattr(dj, "WATCH_ACTIVE", None) is not None:
@@ -1734,6 +1944,12 @@ class Session:
         if dj is not None and hasattr(dj, "is_network_slow"):
             return dj.is_network_slow()
         return False
+
+    def get_connection_state(self) -> str:
+        dj = sys.modules.get("desktop_jarvis")
+        if dj is not None and hasattr(dj, "get_connection_state"):
+            return str(dj.get_connection_state())
+        return "Connecting" if self.state == "Connecting" else "Connected"
 
 
 async def run_session(session: Session, args):
@@ -1807,7 +2023,9 @@ async def run_session(session: Session, args):
 
     async def watch_stop(main_task: asyncio.Task):
         while not session.stop.is_set() and not desktop_jarvis.APP_EXIT.is_set():
-            if session.state == "Speaking" and session._player is not None:
+            if session.state == "Connecting" and getattr(desktop_jarvis, "is_live_connected", lambda: False)():
+                session.state = "Listening"
+            elif session.state == "Speaking" and session._player is not None:
                 with session._player._tlock:
                     empty = len(session._player._buf) == 0
                 if empty:

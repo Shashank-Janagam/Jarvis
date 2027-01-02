@@ -14,7 +14,9 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import jarvis_config
+import jarvis_ext_bridge
 import jarvis_file_index
+import jarvis_native_host
 import jarvis_state
 
 import jarvis_theme as theme
@@ -296,7 +298,7 @@ class JarvisSettingsWindow:
         self._status_lbl = tk.Label(right,textvariable=self._status_var,bg=BG,fg=SUCCESS_TEXT,
                                     font=("Segoe UI",-px(14)),anchor="w",wraplength=px(560),justify="left")
         self._status_lbl.pack(side="bottom",fill="x",padx=px(32),pady=px(5))
-        view = self.view = tk.Canvas(right,bg=BG,highlightthickness=0,yscrollincrement=px(24))
+        view = self.view = tk.Canvas(right,bg=BG,highlightthickness=0,yscrollincrement=1)
         scroll = ttk.Scrollbar(right,command=view.yview,style="Jarvis.Vertical.TScrollbar")
         scroll.pack(side="right",fill="y")
         view.configure(yscrollcommand=scroll.set)
@@ -308,10 +310,76 @@ class JarvisSettingsWindow:
             view.itemconfigure(window,width=max(1,min(px(768),e.width-px(64))))
         view.bind("<Configure>",size)
         self._content.bind("<Configure>",lambda e: view.configure(scrollregion=(0,0,view.winfo_width(),e.height)))
+        self._scroll_target = None
+        self._scroll_cur = 0.0
+        self._scroll_after_id = None
+
+        def _scroll_bounds():
+            sr = view.cget("scrollregion")
+            if not sr:
+                return 0.0, 0.0
+            try:
+                total_h = float(sr.split()[3]) - float(sr.split()[1])
+            except (IndexError, ValueError):
+                return 0.0, 0.0
+            vis_h = float(max(1, view.winfo_height()))
+            return total_h, max(0.0, total_h - vis_h)
+
+        def _stop_smooth_scroll():
+            aid = self._scroll_after_id
+            self._scroll_after_id = None
+            self._scroll_target = None
+            if aid is not None:
+                try:
+                    self.win.after_cancel(aid)
+                except Exception:
+                    pass
+
+        self._stop_smooth_scroll = _stop_smooth_scroll
+
+        def _animate_scroll():
+            self._scroll_after_id = None
+            try:
+                if not view.winfo_exists():
+                    self._scroll_target = None
+                    return
+            except Exception:
+                self._scroll_target = None
+                return
+            total_h, max_scroll = _scroll_bounds()
+            if self._scroll_target is None or total_h <= 0 or max_scroll <= 0:
+                self._scroll_target = None
+                return
+            target = max(0.0, min(max_scroll, self._scroll_target))
+            self._scroll_target = target
+            diff = target - self._scroll_cur
+            if abs(diff) < 0.8:
+                self._scroll_cur = target
+                view.yview_moveto(target / total_h)
+                self._scroll_target = None
+                return
+            self._scroll_cur += diff * 0.28
+            view.yview_moveto(self._scroll_cur / total_h)
+            self._scroll_after_id = self.win.after(16, _animate_scroll)
+
         def wheel(e):
             if isinstance(e.widget,(tk.Text,tk.Listbox,ttk.Combobox)):
                 return
-            view.yview_scroll(-int(e.delta/120)*3,"units")
+            total_h, max_scroll = _scroll_bounds()
+            if total_h <= 0 or max_scroll <= 0:
+                return
+            delta = float(getattr(e, "delta", 0) or 0)
+            if not delta:
+                return
+            step_px = -(delta / 120.0) * px(92)
+            cur_px = view.yview()[0] * total_h
+            if self._scroll_target is None or abs(cur_px - self._scroll_cur) > px(64):
+                self._scroll_cur = cur_px
+                self._scroll_target = cur_px
+            self._scroll_target = max(0.0, min(max_scroll, self._scroll_target + step_px))
+            if self._scroll_after_id is None:
+                _animate_scroll()
+
         self.win.bind("<MouseWheel>",wheel)
 
     def _select_tab(self, key):
@@ -324,6 +392,8 @@ class JarvisSettingsWindow:
             self._tint(k,theme.SELECTED if k == key else theme.SIDE)
         self._status_var.set("")
         self._refresh_tab(key)
+        if hasattr(self, "_stop_smooth_scroll"):
+            self._stop_smooth_scroll()
         self.view.yview_moveto(0)
 
     def _refresh_tab(self, key: str) -> None:
@@ -403,8 +473,10 @@ class JarvisSettingsWindow:
         self._rt_voice = tk.StringVar(value="Aoede")
         self._rt_speed = tk.DoubleVar(value=1.0)
         self._rt_fps = tk.DoubleVar(value=0.5)
+        self._rt_op_mode = tk.StringVar(value="Drive")
         self._rt_speed_lbl = tk.Label(rt_grid, text="1.00x", bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(13)), width=7, anchor="e")
         self._rt_fps_lbl = tk.Label(rt_grid, text="0.5 FPS", bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(13)), width=7, anchor="e")
+        self._rt_op_desc = tk.Label(rt_grid, text="Full control", bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(12)), anchor="w")
 
         tk.Label(rt_grid, text="Voice", bg=SURFACE, fg=TEXT, font=("Segoe UI Semibold", -px(13)), anchor="w", width=18).grid(row=0, column=0, sticky="w", pady=px(8))
         voice_cb = ttk.Combobox(
@@ -432,6 +504,16 @@ class JarvisSettingsWindow:
         ).grid(row=2, column=1, sticky="ew", pady=px(8))
         self._rt_fps_lbl.grid(row=2, column=2, sticky="e", padx=(px(8), 0))
 
+        tk.Label(rt_grid, text="Operating mode", bg=SURFACE, fg=TEXT, font=("Segoe UI Semibold", -px(13)), anchor="w", width=18).grid(row=3, column=0, sticky="w", pady=px(8))
+        op_cb = ttk.Combobox(
+            rt_grid, textvariable=self._rt_op_mode, state="readonly",
+            values=["Drive", "Background"],
+            style="Jarvis.TCombobox", font=("Segoe UI", -px(14)),
+        )
+        op_cb.grid(row=3, column=1, columnspan=2, sticky="ew", pady=px(8))
+        op_cb.bind("<<ComboboxSelected>>", lambda _e: self._on_op_mode_selected())
+        self._rt_op_desc.grid(row=4, column=1, columnspan=2, sticky="w", pady=(0, px(4)))
+
         tk.Label(rt_card, text="Custom Gemini Live instructions", bg=SURFACE, fg=TEXT, font=("Segoe UI", -px(14)), anchor="w").pack(fill="x", pady=(px(10), px(4)))
         self._rt_custom = tk.Text(
             rt_card, height=3, bg=INPUT_BG, fg=TEXT, insertbackground=TEXT, relief="flat",
@@ -456,16 +538,40 @@ class JarvisSettingsWindow:
         self._rt_speed_lbl.configure(text=f"{rt['spoken_speed']:.2f}x")
         self._rt_fps.set(rt["live_fps"])
         self._rt_fps_lbl.configure(text=f"{rt['live_fps']:.1f} FPS")
+        op_map = {"drive": "Drive", "background": "Background"}
+        op_key = rt.get("operating_mode", "drive")
+        self._rt_op_mode.set(op_map.get(op_key, "Drive"))
+        self._update_op_mode_desc(op_key)
         self._rt_custom.delete("1.0", "end")
         if rt["custom_instructions"]:
             self._rt_custom.insert("1.0", rt["custom_instructions"])
 
+    def _update_op_mode_desc(self, mode_key: str) -> None:
+        descs = {
+            "drive": "Full control — clicks, types, and executes normally.",
+            "background": "No cursor hijack — Chrome DOM, UIA patterns, or Win32 PostMessage.",
+        }
+        self._rt_op_desc.configure(text=descs.get(mode_key, descs["drive"]))
+
+    def _on_op_mode_selected(self) -> None:
+        inv = {"Drive": "drive", "Background": "background"}
+        op_key = inv.get(self._rt_op_mode.get().strip(), "drive")
+        self._update_op_mode_desc(op_key)
+        jarvis_state.STATE.set_runtime_prefs(operating_mode=op_key)
+        dj = _get_dj()
+        if dj is not None and hasattr(dj, "set_operating_mode"):
+            dj.set_operating_mode(op_key, persist=False)
+        self._set_status(f"Operating mode set to {self._rt_op_mode.get()}.", ok=True)
+
     def _save_runtime_prefs(self) -> None:
+        inv = {"Drive": "drive", "Background": "background"}
+        op_key = inv.get(self._rt_op_mode.get().strip(), "drive")
         saved = jarvis_state.STATE.set_runtime_prefs(
             voice=self._rt_voice.get().strip(),
             spoken_speed=float(self._rt_speed.get()),
             live_fps=float(self._rt_fps.get()),
             custom_instructions=self._rt_custom.get("1.0", "end").strip(),
+            operating_mode=op_key,
         )
         dj = _get_dj()
         if dj is not None:
@@ -473,8 +579,10 @@ class JarvisSettingsWindow:
                 dj.set_spoken_speed(saved["spoken_speed"])
             if hasattr(dj, "set_live_fps"):
                 dj.set_live_fps(saved["live_fps"])
+            if hasattr(dj, "set_operating_mode"):
+                dj.set_operating_mode(saved["operating_mode"], persist=False)
         self._set_status(
-            f"Saved: voice={saved['voice']}, speed={saved['spoken_speed']:.2f}x, FPS={saved['live_fps']:.1f} (speed & FPS live now).",
+            f"Saved: voice={saved['voice']}, speed={saved['spoken_speed']:.2f}x, FPS={saved['live_fps']:.1f}, mode={self._rt_op_mode.get()}.",
             ok=True,
         )
 
@@ -657,6 +765,7 @@ class JarvisSettingsWindow:
         self._mon_intros = tk.BooleanVar(value=True)
         self._mon_popups = tk.BooleanVar(value=True)
         self._mon_alerts = tk.BooleanVar(value=True)
+        self._mon_auto_next = tk.BooleanVar(value=False)
         chk_row = tk.Frame(mon_card, bg=SURFACE)
         chk_row.pack(fill="x")
         for text, var in (
@@ -664,6 +773,7 @@ class JarvisSettingsWindow:
             ("Skip intros", self._mon_intros),
             ("Dismiss safe popups", self._mon_popups),
             ("Proactive alerts", self._mon_alerts),
+            ("Auto-next Reels/Shorts", self._mon_auto_next),
         ):
             theme.switch(chk_row, text, var)
 
@@ -731,6 +841,7 @@ class JarvisSettingsWindow:
             self._mon_intros.set(bool(src["skip_intros"]))
             self._mon_popups.set(bool(src["auto_dismiss_popups"]))
             self._mon_alerts.set(bool(src["proactive_alerts"]))
+            self._mon_auto_next.set(bool(jarvis_state.STATE.get_monitor_prefs().get("auto_next_reels", False)))
             self._rule_items = mon.list_rules()["rules"]
         else:
             prefs = jarvis_state.STATE.get_monitor_prefs()
@@ -738,6 +849,7 @@ class JarvisSettingsWindow:
             self._mon_intros.set(bool(prefs["skip_intros"]))
             self._mon_popups.set(bool(prefs["auto_dismiss_popups"]))
             self._mon_alerts.set(bool(prefs["proactive_alerts"]))
+            self._mon_auto_next.set(bool(prefs.get("auto_next_reels", False)))
             state_txt = "ENABLED (on launch)" if prefs["enabled"] else "STOPPED"
             self._mon_status_lbl.configure(text=f"Saved: {state_txt} — start Jarvis to run live monitoring.", fg=MUTED)
             self._rule_items = jarvis_state.STATE.get_monitor_rules()
@@ -759,7 +871,11 @@ class JarvisSettingsWindow:
             skip_intros=self._mon_intros.get(),
             auto_dismiss_popups=self._mon_popups.get(),
             proactive_alerts=self._mon_alerts.get(),
+            auto_next_reels=self._mon_auto_next.get(),
         )
+        dj = _get_dj()
+        if dj is not None and hasattr(dj, "set_auto_next_reels"):
+            dj.set_auto_next_reels(saved["auto_next_reels"], persist=False)
         dj = _get_dj()
         mon = self._get_monitor()
         if dj is None or mon is None:
@@ -998,10 +1114,84 @@ class JarvisSettingsWindow:
         krow = tk.Frame(gen_card, bg=SURFACE)
         krow.pack(fill="x")
         _btn(krow, "Update API Keys...", self._open_keys, kind="muted").pack(side="left")
+        _btn(krow, "Run Setup Wizard...", self._open_wizard, kind="muted").pack(side="left", padx=(px(10), 0))
         _btn(krow, "Open State Folder", self._open_state_folder, kind="muted").pack(side="left", padx=(px(10), 0))
 
         self._state_path_lbl = tk.Label(gen_card, text="", bg=SURFACE, fg=MUTED, font=("Consolas", -px(13)), anchor="w", wraplength=px(550), justify="left")
         self._state_path_lbl.pack(fill="x", pady=(px(8), 0))
+
+        sc_card = _card(page, "Launch Shortcut & Startup")
+        self._launch_sc_var = tk.BooleanVar(value=False)
+        theme.switch(sc_card, "Launch Jarvis with global Windows shortcut (works when closed)", self._launch_sc_var, self._apply_launch_shortcut)
+        sc_row = tk.Frame(sc_card, bg=SURFACE)
+        sc_row.pack(fill="x", pady=(0, px(6)))
+        tk.Label(sc_row, text="Shortcut key:", bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(12))).pack(side="left")
+        self._launch_hk_var = tk.StringVar(master=self.win, value="Ctrl+Alt+J")
+        self._launch_hk_entry = _entry(sc_row, width=18)
+        self._launch_hk_entry.configure(textvariable=self._launch_hk_var, font=("Consolas", -px(12)))
+        self._launch_hk_entry.pack(side="left", padx=(px(8), px(8)), ipady=px(2))
+        _btn(sc_row, "Apply Shortcut", self._apply_launch_shortcut_btn, kind="muted", padx=10, pady=3).pack(side="left")
+        self._startup_sc_var = tk.BooleanVar(value=False)
+        theme.switch(sc_card, "Start Jarvis automatically with Windows", self._startup_sc_var, self._apply_startup_shortcut)
+        self._sc_status_lbl = tk.Label(
+            sc_card, text="Windows requires Ctrl+Alt+<Key> or Ctrl+Shift+<Key> (default: Ctrl+Alt+J).",
+            bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(11)), anchor="w", wraplength=px(550), justify="left",
+        )
+        self._sc_status_lbl.pack(fill="x", pady=(px(2), 0))
+
+        ext_card = _card(page, "Chrome Extension Setup (Share / Pair)")
+        self._ext_status_lbl = tk.Label(ext_card, text="", bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(13)), anchor="w")
+        self._ext_status_lbl.pack(fill="x", pady=(0, px(6)))
+
+        tk.Label(ext_card, text="Extension folder (load unpacked in Chrome):", bg=SURFACE, fg=TEXT, font=("Segoe UI Semibold", -px(12)), anchor="w").pack(fill="x")
+        self._ext_path_lbl = tk.Label(ext_card, text="", bg=SURFACE, fg=MUTED, font=("Consolas", -px(12)), anchor="w", wraplength=px(550), justify="left")
+        self._ext_path_lbl.pack(fill="x", pady=(px(2), px(6)))
+
+        ep_row = tk.Frame(ext_card, bg=SURFACE)
+        ep_row.pack(fill="x", pady=(0, px(10)))
+        _btn(ep_row, "Copy Path", self._copy_ext_path, kind="muted", padx=10, pady=4).pack(side="left")
+        _btn(ep_row, "Open Folder", self._open_ext_folder, kind="muted", padx=10, pady=4).pack(side="left", padx=(px(8), 0))
+        _btn(ep_row, "Copy chrome://extensions", self._copy_chrome_ext_url, kind="muted", padx=10, pady=4).pack(side="left", padx=(px(8), 0))
+        _btn(ep_row, "Refresh", self._load_general, kind="muted", padx=10, pady=4).pack(side="right")
+
+        tk.Label(ext_card, text="Pairing token (paste once into the extension popup):", bg=SURFACE, fg=TEXT, font=("Segoe UI Semibold", -px(12)), anchor="w").pack(fill="x")
+        self._ext_token_visible = False
+        self._ext_tok_lbl = tk.Label(ext_card, text="••••••••••••", bg=SURFACE, fg=MUTED, font=("Consolas", -px(12)), anchor="w", wraplength=px(550), justify="left")
+        self._ext_tok_lbl.pack(fill="x", pady=(px(2), px(6)))
+
+        et_row = tk.Frame(ext_card, bg=SURFACE)
+        et_row.pack(fill="x", pady=(0, px(10)))
+        _btn(et_row, "Copy Token", self._copy_ext_token, kind="primary", padx=12, pady=4).pack(side="left")
+        self._ext_tok_toggle_btn = _btn(et_row, "Show", self._toggle_ext_token, kind="muted", padx=10, pady=4)
+        self._ext_tok_toggle_btn.pack(side="left", padx=(px(8), 0))
+        _btn(et_row, "Regenerate", self._regenerate_ext_token, kind="muted", padx=10, pady=4).pack(side="left", padx=(px(8), 0))
+
+        self._ext_tok_path_lbl = tk.Label(ext_card, text="", bg=SURFACE, fg=MUTED, font=("Consolas", -px(11)), anchor="w", wraplength=px(550), justify="left")
+        self._ext_tok_path_lbl.pack(fill="x", pady=(0, px(8)))
+
+        tk.Label(ext_card, text="Zero-copy auto-pair (Native Messaging — paste 32-char Extension ID once):", bg=SURFACE, fg=TEXT, font=("Segoe UI Semibold", -px(12)), anchor="w").pack(fill="x")
+        np_row = tk.Frame(ext_card, bg=SURFACE)
+        np_row.pack(fill="x", pady=(px(4), px(4)))
+        self._ext_id_var = tk.StringVar(master=self.win, value="")
+        self._ext_id_entry = _entry(np_row, width=36)
+        self._ext_id_entry.configure(textvariable=self._ext_id_var, font=("Consolas", -px(12)))
+        self._ext_id_entry.pack(side="left", fill="x", expand=True, ipady=px(3))
+        _btn(np_row, "Install Auto-Pair", self._install_native_autopair, kind="primary", padx=12, pady=4).pack(side="left", padx=(px(8), 0))
+        self._native_status_lbl = tk.Label(ext_card, text="", bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(11)), anchor="w", wraplength=px(550), justify="left")
+        self._native_status_lbl.pack(fill="x", pady=(0, px(8)))
+
+        tk.Label(
+            ext_card,
+            text=(
+                "How to link:\n"
+                "1. Open chrome://extensions in Chrome and turn on Developer mode (top-right).\n"
+                "2. Click 'Load unpacked' and select the Extension folder above.\n"
+                "3. Either paste the 32-char Extension ID above and click 'Install Auto-Pair' (zero-copy!), "
+                "or click 'Copy Token', open the Jarvis DOM Bridge icon, paste, and click Save.\n"
+                "4. Reload the extension — badge turns green ON. (Each friend gets their own unique token.)"
+            ),
+            bg=SURFACE, fg=MUTED, font=("Segoe UI", -px(12)), anchor="w", wraplength=px(550), justify="left",
+        ).pack(fill="x")
 
         dz = _card(page)
         dz.pack(fill="x", pady=(px(6), 0))
@@ -1037,12 +1227,143 @@ class JarvisSettingsWindow:
             ext = getattr(dj, "EXT_BRIDGE", None)
             if ext is not None and ext.is_connected():
                 self._bridge_lbl.configure(text=f"Chrome DOM: Standard extension CONNECTED (127.0.0.1:{ext.port})", fg=SUCCESS_TEXT)
+                self._ext_status_lbl.configure(text=f"Status: CONNECTED (127.0.0.1:{ext.port})", fg=SUCCESS_TEXT)
             else:
-                self._bridge_lbl.configure(text="Chrome DOM: Extension not connected (load chrome_extension/ or use Launch Fast Chrome.bat)", fg=MUTED)
+                self._bridge_lbl.configure(text="Chrome DOM: Extension not connected (see Chrome Extension Setup below)", fg=MUTED)
+                self._ext_status_lbl.configure(text="Status: Waiting for pairing / not connected", fg=MUTED)
         else:
             self._bridge_lbl.configure(text="Chrome DOM: Live status shown when desktop_jarvis.py is running.", fg=MUTED)
+            self._ext_status_lbl.configure(text="Status: Shown live when Jarvis is running.", fg=MUTED)
+        ext_dir = jarvis_ext_bridge.resolve_extension_dir()
+        tok, tok_path = jarvis_ext_bridge.get_or_create_bridge_token()
+        self._ext_path_lbl.configure(text=str(ext_dir))
+        self._ext_tok_path_lbl.configure(text=f"Token file: {tok_path}")
+        if self._ext_token_visible:
+            self._ext_tok_lbl.configure(text=tok, fg=TEXT)
+        else:
+            self._ext_tok_lbl.configure(text="•" * min(32, max(12, len(tok))), fg=MUTED)
+        self._ext_tok_toggle_btn.configure(text="Hide" if self._ext_token_visible else "Show")
+        nh = jarvis_native_host.get_native_host_status()
+        if nh.get("installed"):
+            eid = nh.get("extension_id") or ""
+            if eid and not self._ext_id_var.get().strip():
+                self._ext_id_var.set(eid)
+            self._native_status_lbl.configure(text=f"Auto-pair installed for extension ID: {eid or 'Chrome'}", fg=SUCCESS_TEXT)
+        else:
+            self._native_status_lbl.configure(text="Auto-pair not installed yet (optional — eliminates manual token paste).", fg=MUTED)
         p = jarvis_state.STATE.path() or jarvis_state.default_state_path()
         self._state_path_lbl.configure(text=f"State file: {p}")
+        try:
+            import jarvis_shortcuts
+            sc_st = jarvis_shortcuts.get_shortcut_status()
+            self._launch_sc_var.set(bool(sc_st.get("launch_enabled")))
+            if sc_st.get("hotkey"):
+                self._launch_hk_var.set(sc_st["hotkey"])
+            self._startup_sc_var.set(bool(sc_st.get("startup_enabled")))
+            if sc_st.get("launch_enabled"):
+                self._sc_status_lbl.configure(
+                    text=f"Active Start Menu shortcut: {sc_st.get('hotkey') or 'Ctrl+Alt+J'} ({sc_st.get('launch_path')})",
+                    fg=SUCCESS_TEXT,
+                )
+            else:
+                self._sc_status_lbl.configure(
+                    text="Shortcut off. Windows requires Ctrl+Alt+<Key> or Ctrl+Shift+<Key> (default: Ctrl+Alt+J).",
+                    fg=MUTED,
+                )
+        except Exception as exc:
+            self._sc_status_lbl.configure(text=f"Shortcut status unavailable: {exc}", fg=MUTED)
+
+    def _apply_launch_shortcut_btn(self) -> None:
+        self._launch_sc_var.set(True)
+        self._apply_launch_shortcut()
+
+    def _apply_launch_shortcut(self) -> None:
+        try:
+            import jarvis_shortcuts
+            enabled = bool(self._launch_sc_var.get())
+            hk = self._launch_hk_var.get().strip() or jarvis_shortcuts.DEFAULT_LAUNCH_HOTKEY
+            res = jarvis_shortcuts.set_launch_shortcut(enabled, hk)
+            if enabled:
+                self._launch_hk_var.set(res["hotkey"])
+                self._sc_status_lbl.configure(text=f"Active Start Menu shortcut: {res['hotkey']} ({res['launch_path']})", fg=SUCCESS_TEXT)
+                self._set_status(f"Launch shortcut set to {res['hotkey']}.", ok=True)
+            else:
+                self._sc_status_lbl.configure(text="Shortcut off. Windows requires Ctrl+Alt+<Key> or Ctrl+Shift+<Key>.", fg=MUTED)
+                self._set_status("Launch shortcut removed.", ok=True)
+        except Exception as exc:
+            self._launch_sc_var.set(False)
+            self._sc_status_lbl.configure(text=str(exc), fg=DANGER_TEXT)
+            self._set_status(str(exc), ok=False)
+
+    def _apply_startup_shortcut(self) -> None:
+        try:
+            import jarvis_shortcuts
+            enabled = bool(self._startup_sc_var.get())
+            jarvis_shortcuts.set_startup_shortcut(enabled)
+            self._set_status("Start with Windows enabled." if enabled else "Start with Windows disabled.", ok=True)
+        except Exception as exc:
+            self._startup_sc_var.set(False)
+            self._set_status(str(exc), ok=False)
+
+    def _copy_to_clipboard(self, text: str, ok_msg: str) -> None:
+        try:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(text)
+            self.win.update_idletasks()
+            self._set_status(ok_msg, ok=True)
+        except Exception as exc:
+            self._set_status(f"Clipboard error: {exc}", ok=False)
+
+    def _copy_ext_path(self) -> None:
+        self._copy_to_clipboard(str(jarvis_ext_bridge.resolve_extension_dir()), "Extension folder path copied.")
+
+    def _open_ext_folder(self) -> None:
+        folder = jarvis_ext_bridge.resolve_extension_dir()
+        if not folder.is_dir():
+            self._set_status(f"Extension folder not found: {folder}", ok=False)
+            return
+        try:
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        except Exception:
+            subprocess.Popen(["explorer", str(folder)])
+
+    def _copy_chrome_ext_url(self) -> None:
+        self._copy_to_clipboard("chrome://extensions", "Copied chrome://extensions — paste into Chrome's address bar.")
+
+    def _copy_ext_token(self) -> None:
+        tok, _ = jarvis_ext_bridge.get_or_create_bridge_token()
+        self._copy_to_clipboard(tok, "Pairing token copied — paste into Jarvis DOM Bridge popup and click Save.")
+
+    def _toggle_ext_token(self) -> None:
+        self._ext_token_visible = not self._ext_token_visible
+        self._load_general()
+
+    def _regenerate_ext_token(self) -> None:
+        if not messagebox.askyesno(
+            "Regenerate Pairing Token",
+            "Generate a new Chrome extension pairing token? Any currently paired Chrome extension will disconnect until you paste the new token.",
+            parent=self.win,
+        ):
+            return
+        tok, _ = jarvis_ext_bridge.rotate_bridge_token()
+        dj = _get_dj()
+        ext = getattr(dj, "EXT_BRIDGE", None) if dj is not None else None
+        if ext is not None and hasattr(ext, "set_token"):
+            ext.set_token(tok)
+        self._load_general()
+        self._copy_to_clipboard(tok, "New pairing token generated & copied. Paste it into the extension popup and click Save.")
+
+    def _install_native_autopair(self) -> None:
+        res = jarvis_native_host.install_native_host(self._ext_id_var.get())
+        if res.get("ok"):
+            self._load_general()
+            self._set_status("Zero-copy auto-pair installed! Reload Jarvis DOM Bridge in chrome://extensions.", ok=True)
+        else:
+            self._set_status(str(res.get("error") or "Failed to install auto-pair."), ok=False)
+
+    def _open_wizard(self) -> None:
+        import jarvis_onboarding
+        jarvis_onboarding.show_onboarding_wizard(parent=self.win, on_finish=self._load_general)
 
     def _stop_active_task(self) -> None:
         dj = _get_dj()

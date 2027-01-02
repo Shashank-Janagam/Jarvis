@@ -153,7 +153,14 @@ def verify_goal_completion(core, goal, image, context, plan):
         }
     # New request without the planner's proposed answer or action history.
     try:
-        result = core._call_planner_json(VERIFY, image, dump(_build_verify_payload(goal, context)), temperature=0)
+        fast_verifier = getattr(core, "_verify_with_decisions", None)
+        real_cp = getattr(core, "_REAL_CALL_PLANNER_JSON", None)
+        payload_str = dump(_build_verify_payload(goal, context))
+        if callable(fast_verifier) and (real_cp is None or getattr(core, "_call_planner_json", None) is real_cp):
+            fast_verdict = fast_verifier(goal, image, payload_str)
+            if isinstance(fast_verdict, dict):
+                return fast_verdict
+        result = core._call_planner_json(VERIFY, image, payload_str, temperature=0)
         if not isinstance(result, dict):
             return {"verified": False, "proof": "", "remaining_steps": [], "reason": "Verifier returned invalid output."}
         remaining = _normalize_remaining_steps(result.get("remaining_steps"))

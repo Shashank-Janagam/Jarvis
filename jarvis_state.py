@@ -127,6 +127,7 @@ def _empty_data() -> dict:
             "skip_intros": True,
             "auto_dismiss_popups": True,
             "proactive_alerts": True,
+            "auto_next_reels": False,
         },
         "routes": [],
         "watch_memory": {},
@@ -444,6 +445,91 @@ class JarvisStateStore:
                 "behavior_summary": self.get_behavior_summary(),
             }
 
+    def search_memories(self, query: str, keys: list[str] | None = None, limit: int = 8) -> dict:
+        """Hybrid keyword + gemini-embedding-2 semantic search over saved preferences (caches vectors in RAM)."""
+        raw_q = " ".join(str(query or "").strip().split())
+        base = self.list_memories()
+        if not raw_q:
+            return base
+        prefs = list(base.get("preferences") or [])
+        if not prefs:
+            base["query"] = raw_q
+            base["matches"] = []
+            base["semantic_used"] = False
+            return base
+        import hashlib
+        q_low = raw_q.casefold()
+        q_toks = [t for t in q_low.split() if len(t) >= 2]
+        scored: dict[int, dict] = {}
+        for idx, m in enumerate(prefs):
+            txt = f"{m.get('key') or ''} {m.get('value') or ''}".strip()
+            t_low = txt.casefold()
+            sc = 0.0
+            if q_low in t_low:
+                sc = 90.0
+            elif q_toks:
+                hits = sum(1 for t in q_toks if t in t_low)
+                if hits:
+                    sc = 50.0 + (hits / len(q_toks)) * 35.0
+            if sc > 0:
+                entry = dict(m)
+                entry["score"] = round(sc, 1)
+                entry["matched_in"] = "keyword"
+                scored[idx] = entry
+
+        semantic_used = False
+        if keys:
+            try:
+                import jarvis_embeddings as _emb
+            except Exception:
+                _emb = None
+            if _emb is not None and _emb.is_enabled():
+                cache: dict[str, list[float]] = getattr(self, "_mem_vec_cache", None)
+                if cache is None:
+                    cache = {}
+                    self._mem_vec_cache = cache
+                missing_idx: list[int] = []
+                missing_txt: list[str] = []
+                hashes: dict[int, str] = {}
+                for idx, m in enumerate(prefs):
+                    txt = f"{m.get('key') or ''}: {m.get('value') or ''}".strip(": ")
+                    h = hashlib.sha256(txt.encode("utf-8")).hexdigest()[:16]
+                    hashes[idx] = h
+                    if h not in cache:
+                        missing_idx.append(idx)
+                        missing_txt.append(txt)
+                if missing_txt:
+                    vecs, _ = _emb.batch_embed_texts(missing_txt, keys, task_type="RETRIEVAL_DOCUMENT")
+                    if vecs:
+                        for idx, v in zip(missing_idx, vecs):
+                            cache[hashes[idx]] = v
+                q_vec, _ = _emb.embed_text(raw_q, keys, task_type="RETRIEVAL_QUERY")
+                if q_vec:
+                    semantic_used = True
+                    for idx, m in enumerate(prefs):
+                        d_vec = cache.get(hashes[idx])
+                        if not d_vec:
+                            continue
+                        sim = _emb.cosine_similarity(q_vec, d_vec)
+                        if sim < 0.62:
+                            continue
+                        sem_sc = min(92.0, 40.0 + (sim - 0.50) * 110.0)
+                        if idx in scored:
+                            scored[idx]["score"] = round(min(100.0, max(scored[idx]["score"], sem_sc) + 6.0), 1)
+                            scored[idx]["matched_in"] = "keyword+semantic"
+                            scored[idx]["similarity"] = round(sim, 3)
+                        else:
+                            entry = dict(m)
+                            entry["score"] = round(sem_sc, 1)
+                            entry["matched_in"] = "semantic"
+                            entry["similarity"] = round(sim, 3)
+                            scored[idx] = entry
+        matches = sorted(scored.values(), key=lambda x: -float(x.get("score") or 0.0))[:max(1, min(20, int(limit or 8)))]
+        base["query"] = raw_q
+        base["matches"] = matches
+        base["semantic_used"] = semantic_used
+        return base
+
     def forget(self, query: str = "", clear_all: bool = False) -> dict:
         with self._lock:
             mems: list[dict] = list(self._data.get("memories") or [])
@@ -539,6 +625,7 @@ class JarvisStateStore:
         skip_intros: bool | None = None,
         auto_dismiss_popups: bool | None = None,
         proactive_alerts: bool | None = None,
+        auto_next_reels: bool | None = None,
     ) -> dict[str, bool]:
         defaults = _empty_data()["monitor_prefs"]
         updates = {
@@ -547,6 +634,7 @@ class JarvisStateStore:
             "skip_intros": skip_intros,
             "auto_dismiss_popups": auto_dismiss_popups,
             "proactive_alerts": proactive_alerts,
+            "auto_next_reels": auto_next_reels,
         }
         with self._lock:
             cur = dict(self._data.get("monitor_prefs") or defaults)
@@ -597,7 +685,7 @@ class JarvisStateStore:
             return dict(self._data.get("ui_prefs") or {})
 
     def update_ui_prefs(self, **kwargs) -> None:
-        allowed = {"mascot_x", "top", "mode", "muted", "live_fps", "spoken_speed", "voice", "custom_instructions"}
+        allowed = {"mascot_x", "top", "mode", "operating_mode", "muted", "live_fps", "spoken_speed", "voice", "custom_instructions", "onboarding_done"}
         with self._lock:
             prefs = dict(self._data.get("ui_prefs") or {})
             changed = False
@@ -626,7 +714,9 @@ class JarvisStateStore:
         raw_voice = str(prefs.get("voice") or "Aoede").strip()
         voice = raw_voice if raw_voice in valid_voices else "Aoede"
         custom = str(prefs.get("custom_instructions") or "").strip()[:2000]
-        return {"live_fps": fps, "spoken_speed": speed, "voice": voice, "custom_instructions": custom}
+        raw_op = str(prefs.get("operating_mode") or "drive").strip().lower()
+        op_mode = raw_op if raw_op in ("drive", "background") else "drive"
+        return {"live_fps": fps, "spoken_speed": speed, "voice": voice, "custom_instructions": custom, "operating_mode": op_mode}
 
     def set_runtime_prefs(
         self,
@@ -635,6 +725,7 @@ class JarvisStateStore:
         spoken_speed: float | None = None,
         voice: str | None = None,
         custom_instructions: str | None = None,
+        operating_mode: str | None = None,
     ) -> dict:
         valid_voices = {"Aoede", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Zephyr"}
         updates: dict = {}
@@ -654,6 +745,10 @@ class JarvisStateStore:
                 updates["voice"] = v
         if custom_instructions is not None:
             updates["custom_instructions"] = str(custom_instructions).strip()[:2000]
+        if operating_mode is not None:
+            om = str(operating_mode).strip().lower()
+            if om in ("drive", "background"):
+                updates["operating_mode"] = om
         if updates:
             self.update_ui_prefs(**updates)
         return self.get_runtime_prefs()
@@ -670,7 +765,7 @@ class JarvisStateStore:
             return ""
         lines = [
             "[USER STYLE, PREFERENCES, BEHAVIOR & LAST-24H ACTIVITY]",
-            "Follow the saved communication style naturally on every reply. Do NOT re-run old actions or assume previous apps/windows are still open — always check the live screen first.",
+            "Apply the saved communication style ONLY to casual conversation and the final reply after a task finishes. During active multi-step tasks, tool execution, errors, or blockers, stay calm, respectful, and SILENT — NEVER roast, joke, scold, or narrate intermediate steps. Do NOT re-run old actions or assume previous apps/windows are still open — always check the live screen first.",
         ]
         if sp:
             labels = {
@@ -763,8 +858,13 @@ MEMORY_TOOLS = [
     },
     {
         "name": "list_memories",
-        "description": "View permanent communication style, saved user preferences, observed behavior summary, and meaningful actions from the last 24 hours.",
-        "parameters": {"type": "OBJECT", "properties": {}},
+        "description": "View permanent communication style, saved user preferences, observed behavior summary, and meaningful actions from the last 24 hours. Pass optional `query` for semantic search across saved memories.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "Optional concept or phrase to semantically search saved preferences."},
+            },
+        },
     },
     {
         "name": "forget_fact",

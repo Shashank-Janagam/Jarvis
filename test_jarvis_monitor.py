@@ -64,6 +64,113 @@ class ScreenMonitorTests(unittest.TestCase):
         fake_core._perform_xy_click.assert_called_once()
         self.assertEqual(m.status()["ads_skipped"], 1)
 
+    def test_youtube_needs_real_click_verifies_and_avoids_fake_skip_spam(self):
+        import jarvis_ext_bridge as ext_mod
+
+        # WebDomFacade must preserve needs_real_click instead of overwriting it with disconnected CDP error.
+        fake_ext = Mock()
+        fake_ext.is_connected.return_value = True
+        fake_ext.try_skip_ad.return_value = {
+            "ok": True, "skipped": False, "needs_real_click": True, "kind": "ad", "label": "Skip",
+            "x": 900, "y": 500, "inner_w": 1200, "inner_h": 800, "dpr": 1.0, "is_active_tab": True,
+        }
+        fake_cdp = Mock(DEFAULT_PORT=9222, CDP_TOOLS=[])
+        fake_cdp.try_skip_ad.return_value = {"ok": False, "skipped": False, "error": "CDP Chrome not connected"}
+        facade = ext_mod.WebDomFacade(fake_ext, fake_cdp)
+        self.assertTrue(facade.try_skip_ad()["needs_real_click"])
+
+        # Case 1: Foreground YouTube tab -> real OS click executes, cursor restored, verify clears -> Skipped logged ONCE.
+        m = mon.ScreenMonitor()
+        m._running = True
+        m._auto_skip_ads = True
+        m._auto_skip_intros = False
+        m._auto_dismiss_popups = False
+        m._proactive_alerts = False
+        notices = []
+        seq = iter([
+            {"ok": True, "skipped": False, "needs_real_click": True, "kind": "ad", "label": "Skip",
+             "x": 900, "y": 500, "inner_w": 1200, "inner_h": 800, "dpr": 1.0, "is_active_tab": True},
+            {"ok": True, "skipped": False},
+        ])
+        pag = Mock()
+        pag.position.return_value = SimpleNamespace(x=100, y=200)
+        core = SimpleNamespace(
+            APP_EXIT=threading.Event(),
+            GOAL_ACTIVE=threading.Event(),
+            cdp=SimpleNamespace(try_skip_ad=lambda **kw: next(seq)),
+            _active_window_title=lambda: "Song - YouTube - Google Chrome",
+            _client_area_screen_xy=lambda hwnd, x, y, iw, ih, dpr: (1500, 900),
+            _uia_fg_hwnd=lambda: 123,
+            pyautogui=pag,
+            nav=SimpleNamespace(DESKTOP=threading.Lock()),
+            _collect_ui_elements=lambda *a, **kw: [],
+            _ocr_extract_lines=lambda **kw: [],
+            _emit_watch_notice=notices.append,
+        )
+        m._tick(core)
+        pag.click.assert_called_once_with(1500, 900)
+        pag.moveTo.assert_called_once_with(100, 200)
+        self.assertTrue(any("Skipped ad (Skip)." in n for n in notices), notices)
+
+        # Case 2: Button STILL visible after real click -> NO fake "Skipped ad (Skip)." notice and throttled!
+        m2 = mon.ScreenMonitor()
+        m2._running = True
+        m2._auto_skip_ads = True
+        m2._auto_skip_intros = False
+        m2._auto_dismiss_popups = False
+        m2._proactive_alerts = False
+        notices2 = []
+        pag2 = Mock()
+        pag2.position.return_value = SimpleNamespace(x=50, y=60)
+        core2 = SimpleNamespace(
+            APP_EXIT=threading.Event(),
+            GOAL_ACTIVE=threading.Event(),
+            cdp=SimpleNamespace(try_skip_ad=lambda **kw: {
+                "ok": True, "skipped": False, "needs_real_click": True, "kind": "ad", "label": "Skip",
+                "x": 900, "y": 500, "inner_w": 1200, "inner_h": 800, "dpr": 1.0, "is_active_tab": True,
+            }),
+            _active_window_title=lambda: "Song - YouTube - Google Chrome",
+            _client_area_screen_xy=lambda hwnd, x, y, iw, ih, dpr: (1500, 900),
+            _uia_fg_hwnd=lambda: 123,
+            pyautogui=pag2,
+            nav=SimpleNamespace(DESKTOP=threading.Lock()),
+            _collect_ui_elements=lambda *a, **kw: [],
+            _ocr_extract_lines=lambda **kw: [],
+            _emit_watch_notice=notices2.append,
+        )
+        m2._tick(core2)
+        self.assertFalse(any("Skipped ad" in n for n in notices2), notices2)
+
+        # Case 3: Background YouTube tab -> does NOT click or steal focus, emits focus hint instead.
+        m3 = mon.ScreenMonitor()
+        m3._running = True
+        m3._auto_skip_ads = True
+        m3._auto_skip_intros = False
+        m3._auto_dismiss_popups = False
+        m3._proactive_alerts = False
+        notices3 = []
+        pag3 = Mock()
+        core3 = SimpleNamespace(
+            APP_EXIT=threading.Event(),
+            GOAL_ACTIVE=threading.Event(),
+            cdp=SimpleNamespace(try_skip_ad=lambda **kw: {
+                "ok": True, "skipped": False, "needs_real_click": True, "kind": "ad", "label": "Skip",
+                "x": 900, "y": 500, "inner_w": 1200, "inner_h": 800, "dpr": 1.0, "is_active_tab": False,
+            }),
+            _active_window_title=lambda: "VS Code",
+            _client_area_screen_xy=lambda *a: (1500, 900),
+            _uia_fg_hwnd=lambda: 456,
+            pyautogui=pag3,
+            nav=SimpleNamespace(DESKTOP=threading.Lock()),
+            _collect_ui_elements=lambda *a, **kw: [],
+            _ocr_extract_lines=lambda **kw: [],
+            _emit_watch_notice=notices3.append,
+        )
+        m3._tick(core3)
+        pag3.click.assert_not_called()
+        self.assertFalse(any("Skipped ad" in n for n in notices3), notices3)
+        self.assertTrue(any("background JS clicks" in n for n in notices3), notices3)
+
     def test_tick_emits_alert_on_screen_change_only(self):
         m = mon.ScreenMonitor()
         m._proactive_alerts = True

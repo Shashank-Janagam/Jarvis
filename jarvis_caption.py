@@ -1,5 +1,6 @@
 """Pick a stable, monitor-aware position for a single Jarvis reply."""
 import ctypes as ct
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as wt
 from dataclasses import dataclass
 import time
@@ -7,6 +8,69 @@ import threading
 
 import numpy as np
 from PIL import Image, ImageGrab
+
+import layered_window
+
+
+_samples = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Jarvis contrast")
+DARK_CARD = "#131419"
+LIGHT_INK = "#fafafa"
+
+
+def _brightness(boxes, edges_only):
+    """One local read for all cards. Return only a brightness value per card."""
+    left = min(b[0] for b in boxes)
+    top = min(b[1] for b in boxes)
+    width = max(b[2] for b in boxes) - left
+    height = max(b[3] for b in boxes) - top
+    with layered_window.screen_luma(left, top, width, height) as image:
+        pixels = np.asarray(image)
+        levels = []
+        for x0, y0, x1, y1 in boxes:
+            area = pixels[y0-top:y1-top, x0-left:x1-left:4]
+            # DWM can include layered windows even without CAPTUREBLT. Sample
+            # only the transparent margins once our own card is on screen.
+            sample = np.vstack((area[:4], area[-4:])) if edges_only else area[::4]
+            levels.append(float(np.median(sample)))
+        return tuple(levels)
+
+
+class CardContrast:
+    """Select a dark surface on light backgrounds, independently for each card."""
+
+    def __init__(self, boxes, *, edges_only=False):
+        self._pending = None
+        self._next = time.monotonic() + .6
+        try:
+            self.dark = tuple(level >= 128 for level in _brightness(boxes, edges_only))
+        except OSError:
+            self.dark = (False,) * len(boxes)
+
+    def refresh(self, boxes):
+        """Poll from Tk without blocking animation or input on screen reads."""
+        if self._pending is not None:
+            if not self._pending.done():
+                return False
+            pending, self._pending = self._pending, None
+            if boxes != self._boxes:
+                self._next = 0
+                return False
+            try:
+                levels = pending.result()
+            except OSError:
+                return False
+            # A band around mid-grey prevents rapid flips over moving content.
+            updated = tuple(level >= (108 if dark else 148)
+                            for level, dark in zip(levels, self.dark))
+            if updated != self.dark:
+                self.dark = updated
+                return True
+        now = time.monotonic()
+        if now >= self._next:
+            self._boxes = boxes
+            self._pending = _samples.submit(_brightness, boxes, True)
+            self._next = now + .6
+        return False
 
 
 class _GuiInfo(ct.Structure):
@@ -61,12 +125,17 @@ def capture(recent, screen):
     point = wt.POINT(x, y)
     _user.GetCursorPos(ct.byref(point))
     x, y = _attention(recent, (point.x, point.y))
+    return Anchor(x, y, work_area_at(x, y, screen))
+
+
+def work_area_at(x, y, screen):
+    """Usable monitor bounds in desktop pixels, excluding the taskbar."""
     monitor = _user.MonitorFromPoint(wt.POINT(x, y), 2)
     info = _MonitorInfo(ct.sizeof(_MonitorInfo))
     if monitor and _user.GetMonitorInfoW(monitor, ct.byref(info)):
         r = info.work
-        return Anchor(x, y, (r.left, r.top, r.right, r.bottom))
-    return Anchor(x, y, (0, 0, *screen))
+        return r.left, r.top, r.right, r.bottom
+    return 0, 0, *screen
 
 
 def _overlap(a, b):

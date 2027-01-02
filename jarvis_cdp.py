@@ -31,6 +31,31 @@ SITE_SEARCH_URLS = {
     "swiggy": "https://www.swiggy.com/search?query={q}",
     "zomato": "https://www.zomato.com/search?q={q}",
     "blinkit": "https://blinkit.com/s/?q={q}",
+    "reddit": "https://www.reddit.com/search/?q={q}",
+    "stackoverflow": "https://stackoverflow.com/search?q={q}",
+    "wikipedia": "https://en.wikipedia.org/w/index.php?search={q}",
+    "imdb": "https://www.imdb.com/find/?q={q}",
+    "myntra": "https://www.myntra.com/{q}",
+    "maps": "https://www.google.com/maps/search/{q}",
+}
+
+SITE_HOME_URLS = {
+    "bookmyshow": "https://in.bookmyshow.com",
+    "bms": "https://in.bookmyshow.com",
+    "azure": "https://portal.azure.com",
+    "gmail": "https://mail.google.com",
+    "mail": "https://mail.google.com",
+    "linkedin": "https://www.linkedin.com",
+    "netflix": "https://www.netflix.com",
+    "prime": "https://www.primevideo.com",
+    "primevideo": "https://www.primevideo.com",
+    "hotstar": "https://www.hotstar.com",
+    "jiohotstar": "https://www.hotstar.com",
+    "chatgpt": "https://chatgpt.com",
+    "claude": "https://claude.ai",
+    "whatsapp": "https://web.whatsapp.com",
+    "x": "https://x.com",
+    "twitter": "https://x.com",
 }
 
 _HTTP = requests.Session()
@@ -62,9 +87,33 @@ def _safe_http_url(raw: str) -> str | None:
     return text
 
 
+def _normalize_site_key(site: str) -> str:
+    raw = " ".join((site or "").strip().lower().split())
+    if not raw:
+        return ""
+    if "://" in raw or ("." in raw and " " not in raw):
+        host = (urlparse(raw if "://" in raw else f"https://{raw}").hostname or "").lower()
+        for known in list(SITE_SEARCH_URLS) + list(SITE_HOME_URLS):
+            if known and (host == known or f".{known}." in f".{host}."):
+                return known
+    return raw
+
+
+def resolve_site_url(site: str) -> str | None:
+    """Resolve a site name/alias (e.g. 'BOOKMYSHOW', 'bms', 'amazon') or URL to a safe http(s) URL."""
+    key = _normalize_site_key(site)
+    if key in SITE_HOME_URLS:
+        return SITE_HOME_URLS[key]
+    if key in SITE_SEARCH_URLS:
+        p = urlparse(SITE_SEARCH_URLS[key])
+        if p.scheme in ("http", "https") and p.netloc:
+            return f"{p.scheme}://{p.netloc}"
+    return _safe_http_url(site)
+
+
 def site_search_url(site: str, query: str) -> str | None:
     """Return a direct search URL for supported heavy sites, skipping search-bar click/type steps."""
-    key = " ".join((site or "").strip().lower().split())
+    key = _normalize_site_key(site)
     q = (query or "").strip()
     if not key or not q:
         return None
@@ -194,6 +243,72 @@ def status(port: int = DEFAULT_PORT) -> dict:
         return {"ok": False, "connected": False, "error": str(exc)}
 
 
+def focus_tab(url: str = "", query: str = "", port: int = DEFAULT_PORT) -> dict:
+    """Activate an already-open CDP Chrome tab matching url/host or title instead of opening a duplicate."""
+    global _ACTIVE_TAB_ID
+    if not is_connected(port, timeout=0.2):
+        return {"ok": False, "focused_existing": False, "error": "CDP Chrome not connected"}
+    try:
+        pages = _list_pages(port)
+    except Exception as exc:
+        return {"ok": False, "focused_existing": False, "error": str(exc)}
+    norm_host = lambda h: str(h or "").lower().removeprefix("www.")
+    base_dom = lambda h: ".".join(norm_host(h).split(".")[-2:]) if len(norm_host(h).split(".")) >= 2 else norm_host(h)
+    target = None
+    safe_url = _safe_http_url(url) if url else None
+    if safe_url:
+        tp = urlparse(safe_url)
+        th = norm_host(tp.hostname)
+        tb = base_dom(th)
+        tpath = (tp.path or "/").rstrip("/") or "/"
+        is_root = tpath == "/" and not tp.query
+        for p in pages:
+            pu_raw = str(p.get("url") or "")
+            if not pu_raw.startswith(("http://", "https://")):
+                continue
+            pu = urlparse(pu_raw)
+            ppath = (pu.path or "/").rstrip("/") or "/"
+            if norm_host(pu.hostname) == th and ppath == tpath and pu.query == tp.query:
+                target = p
+                break
+        if target is None and is_root:
+            for p in pages:
+                pu_raw = str(p.get("url") or "")
+                if not pu_raw.startswith(("http://", "https://")):
+                    continue
+                ph = norm_host(urlparse(pu_raw).hostname)
+                if ph == th or ph.endswith("." + th) or (tb != "google.com" and base_dom(ph) == tb and len(th.split(".")) <= 2):
+                    target = p
+                    break
+    q_low = " ".join(str(query or "").strip().lower().split())
+    if target is None and len(q_low) >= 3:
+        import re as _re_ft
+        pat = _re_ft.compile(rf"\b{_re_ft.escape(q_low)}\b", _re_ft.I)
+        for p in pages:
+            title = str(p.get("title") or "")
+            if any(se in title.lower() for se in (" - google search", " - bing", " - duckduckgo", " - yahoo search")) and "search" not in q_low:
+                continue
+            if pat.search(title):
+                target = p
+                break
+    if target is None or not target.get("id"):
+        return {"ok": True, "focused_existing": False}
+    tid = str(target["id"])
+    try:
+        _HTTP.get(f"{_base_url(port)}/json/activate/{tid}", timeout=1.5)
+        _ACTIVE_TAB_ID = tid
+    except Exception as exc:
+        return {"ok": False, "focused_existing": False, "error": str(exc)}
+    return {
+        "ok": True,
+        "focused_existing": True,
+        "switched_to": str(target.get("title") or ""),
+        "url": str(target.get("url") or ""),
+        "tab_id": tid,
+        "via": "cdp",
+    }
+
+
 def open_browser(url: str = "", port: int = DEFAULT_PORT) -> dict:
     """Connect to existing localhost CDP Chrome or launch an isolated Jarvis Chrome window."""
     global _CHROME_PROC
@@ -227,6 +342,9 @@ def open_browser(url: str = "", port: int = DEFAULT_PORT) -> dict:
             else:
                 return {"ok": False, "error": f"Timed out waiting for Chrome CDP on {HOST}:{port}."}
         elif safe_url:
+            hit = focus_tab(url=safe_url, port=port)
+            if hit.get("ok") and hit.get("focused_existing"):
+                return hit
             return navigate(safe_url, port=port)
     info = status(port)
     info["profile"] = str(PROFILE_DIR)
@@ -290,27 +408,135 @@ def search(site: str, query: str, port: int = DEFAULT_PORT) -> dict:
     url = site_search_url(site, query)
     if url:
         return navigate(url, port=port)
+    key = _normalize_site_key(site)
+    home_url = SITE_HOME_URLS.get(key)
+    if home_url and not is_connected(port, timeout=0.25):
+        return navigate(home_url, port=port)
     if not is_connected(port, timeout=0.25):
         return {"ok": False, "error": f"Unsupported direct search site {site!r} and CDP Chrome not running."}
     # Fallback on SPAs like Azure Portal: focus the search box and submit query via CDP.
-    return type_text(query, target="search", press_enter=True, port=port)
+    if home_url and key not in str(snapshot(max_items=5, port=port).get("url") or "").lower():
+        return navigate(home_url, port=port)
+    res = type_text(query, target="search", press_enter=True, port=port)
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "error": (
+                f"Site '{key or site}' has no direct search URL. "
+                "Inspect cdp_dom.items to click the item directly or click the page's search bar before typing."
+            ),
+        }
+    return res
 
 
 _SNAPSHOT_JS = """((maxItems) => {
-  const els = document.querySelectorAll(
+  const isVis = (e) => {
+    if (!e || e.nodeType !== 1) return false;
+    const r = e.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) return false;
+    const st = window.getComputedStyle(e);
+    return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity) >= 0.05;
+  };
+  const findTopModal = () => {
+    const scoreOf = (e) => {
+      let z = 0;
+      for (let p = e; p && p.nodeType === 1; p = p.parentElement) {
+        const st = window.getComputedStyle(p);
+        if (st.zIndex !== 'auto') {
+          const n = parseInt(st.zIndex, 10);
+          if (!Number.isNaN(n) && n > z) z = n;
+        }
+      }
+      return z;
+    };
+    const sem = Array.from(document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).filter((e) => {
+      if (!isVis(e)) return false;
+      const r = e.getBoundingClientRect();
+      return r.width >= 180 && r.height >= 90 && !(r.width > window.innerWidth * 0.96 && r.height > window.innerHeight * 0.96)
+        && !!e.querySelector('button,a[href],[role="button"],input,select,[role="tab"],[tabindex]');
+    });
+    if (sem.length) { sem.sort((a, b) => scoreOf(b) - scoreOf(a)); return sem[0]; }
+    const center = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2));
+    if (center) {
+      const chain = [];
+      let fixedOverlay = false;
+      for (let p = center; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+        chain.push(p);
+        const st = window.getComputedStyle(p);
+        if (st.position === 'fixed' || st.position === 'sticky') {
+          const zi = st.zIndex === 'auto' ? 0 : (parseInt(st.zIndex, 10) || 0);
+          if (zi >= 10 || st.position === 'fixed') fixedOverlay = true;
+        }
+      }
+      if (fixedOverlay) {
+        for (const p of chain) {
+          const r = p.getBoundingClientRect();
+          const st = window.getComputedStyle(p);
+          const hasSurface = st.backgroundColor && st.backgroundColor !== 'rgba(0, 0, 0, 0)' && st.backgroundColor !== 'transparent';
+          const isDialogSized = r.width >= 180 && r.height >= 90 && (r.width < window.innerWidth * 0.94 || r.height < window.innerHeight * 0.94);
+          if (hasSurface && isDialogSized) {
+            const ctrlCount = p.querySelectorAll('button,a[href],[role="button"],input,select,[style*="cursor"]').length;
+            const ptrCount = Array.from(p.querySelectorAll('div,span')).slice(0, 60).filter((n) => window.getComputedStyle(n).cursor === 'pointer').length;
+            if (ctrlCount + ptrCount >= 1) return p;
+          }
+        }
+      }
+    }
+    return null;
+  };
+  const isUncovered = (el) => {
+    const r = el.getBoundingClientRect();
+    const cx = Math.max(0, Math.min(window.innerWidth - 1, Math.round(r.left + r.width / 2)));
+    const cy = Math.max(0, Math.min(window.innerHeight - 1, Math.round(r.top + r.height / 2)));
+    const topEl = document.elementFromPoint(cx, cy);
+    return !topEl || el.contains(topEl) || topEl.contains(el);
+  };
+  const sectionLabelFor = (el, root) => {
+    let cur = el;
+    for (let d = 0; d < 4 && cur && cur !== root && cur !== document.body; d++) {
+      let prev = cur.previousElementSibling;
+      for (let s = 0; s < 2 && prev; s++) {
+        const txt = (prev.innerText || '').replace(/\\s+/g, ' ').trim();
+        if (txt && txt.length >= 2 && txt.length <= 36 && !prev.contains(el)) return txt;
+        prev = prev.previousElementSibling;
+      }
+      cur = cur.parentElement;
+    }
+    return '';
+  };
+  document.querySelectorAll('[data-jarvis-id]').forEach((n) => n.removeAttribute('data-jarvis-id'));
+  const topModal = findTopModal();
+  const scopeRoot = topModal || document;
+  const els = Array.from(scopeRoot.querySelectorAll(
     'button,input,textarea,select,[role="button"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"],a[href],[role="link"]'
-  );
+  ));
+  if (topModal) {
+    const seenSet = new Set(els);
+    for (const n of topModal.querySelectorAll('div,span,li,label')) {
+      if (seenSet.has(n) || n.children.length > 2) continue;
+      if (window.getComputedStyle(n).cursor !== 'pointer') continue;
+      const r = n.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12 || r.width > topModal.getBoundingClientRect().width * 0.95 || r.height > 120) continue;
+      const txt = (n.innerText || n.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length > 60) continue;
+      if (Array.from(seenSet).some((k) => k.contains(n) || n.contains(k))) continue;
+      seenSet.add(n);
+      els.push(n);
+    }
+  }
   const items = [];
   let nid = 1;
   let belowFold = 0;
   for (const el of els) {
     const r = el.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) continue;
-    if (r.top > window.innerHeight) { belowFold++; continue; }
+    if (!topModal && r.top > window.innerHeight) { belowFold++; continue; }
     if (items.length >= maxItems) continue;
-    if (r.bottom < 0 || r.right < 0 || r.left > window.innerWidth) continue;
+    if (r.bottom < 0 || r.right < 0 || r.left > window.innerWidth || r.top > window.innerHeight) continue;
     const st = window.getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) continue;
+    if (!topModal && !isUncovered(el)) continue;
     const rawLabel = (
       el.getAttribute('aria-label') || el.getAttribute('placeholder') ||
       el.getAttribute('title') || el.innerText || el.value || ''
@@ -318,22 +544,26 @@ _SNAPSHOT_JS = """((maxItems) => {
     if (!rawLabel && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') continue;
     const card = el.closest('[data-component-type],article,li,[role="listitem"]');
     const isSponsored = !!(
-      /\bsponsored\b|\bpromoted\b/i.test(rawLabel) ||
+      /\\bsponsored\\b|\\bpromoted\\b/i.test(rawLabel) ||
       (card && (
         card.getAttribute('data-component-type') === 'sp-sponsored-result' ||
-        /\bsponsored\b|\bpromoted\b/i.test((card.getAttribute('aria-label') || '')) ||
+        /\\bsponsored\\b|\\bpromoted\\b/i.test((card.getAttribute('aria-label') || '')) ||
         Array.from(card.querySelectorAll('span,a,div')).slice(0, 12).some((n) => /^(sponsored|ad|promoted)$/i.test((n.innerText || '').trim()))
       ))
     );
+    const secCtx = (topModal && rawLabel.length <= 24) ? sectionLabelFor(el, topModal) : '';
+    const fullLabel = (secCtx && !rawLabel.toLowerCase().includes(secCtx.toLowerCase())) ? (secCtx + ' - ' + rawLabel) : rawLabel;
     const entry = {
       id: nid,
       tag: el.tagName.toLowerCase(),
       role: (el.getAttribute('role') || el.type || '').toLowerCase(),
-      label: rawLabel.slice(0, 90),
+      label: fullLabel.slice(0, 90),
       disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
       x: Math.round(r.left + r.width / 2),
       y: Math.round(r.top + r.height / 2),
     };
+    if (secCtx) entry.section = secCtx;
+    if (topModal) entry.in_modal = true;
     if (isSponsored) entry.sponsored = true;
     if (el.tagName === 'SELECT' && el.options) {
       entry.option_count = el.options.length;
@@ -384,10 +614,28 @@ _SNAPSHOT_JS = """((maxItems) => {
   const se = document.scrollingElement || document.documentElement || document.body;
   const sy = Math.round(se ? se.scrollTop : (window.scrollY || 0));
   const maxY = Math.max(0, Math.round((se ? se.scrollHeight : 0) - window.innerHeight));
-  const excerpt = (document.body && document.body.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 450);
+  const excerptSrc = topModal ? (topModal.innerText || '') : (document.body && document.body.innerText || '');
+  const excerpt = excerptSrc.replace(/\\s+/g, ' ').trim().slice(0, 450);
+  const hasCanvas = Array.from((topModal || document).querySelectorAll('canvas')).some((c) => {
+    const r = c.getBoundingClientRect();
+    if (r.width < 150 || r.height < 120) return false;
+    const st = window.getComputedStyle(c);
+    return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity) >= 0.05;
+  });
+  const hasBusy = Array.from((topModal || document).querySelectorAll('[aria-busy="true"],[role="progressbar"]')).some((n) => {
+    const r = n.getBoundingClientRect();
+    if (r.width < 10 || r.height < 4) return false;
+    const st = window.getComputedStyle(n);
+    return st.display !== 'none' && st.visibility !== 'hidden';
+  });
+  const loadingText = /\\b(please wait|loading seats|confirming your seats|fetching|loading\\.\\.\\.)\\b/i.test(excerpt);
+  const readyState = document.readyState || 'complete';
+  const isLoading = readyState !== 'complete' || hasBusy || (loadingText && items.length < 8);
+  const needsVision = hasCanvas || (!topModal && items.length < 3);
   return {
     ok: true, title: document.title || '', url: location.href || '',
     items, file_inputs: fileInputs, text_excerpt: excerpt,
+    ready_state: readyState, has_canvas: hasCanvas, is_loading: isLoading, needs_vision: needsVision, modal_open: !!topModal,
     scroll: {y: sy, max_y: maxY, can_down: sy + 8 < maxY || belowFold > 0, can_up: sy > 8, below_fold: belowFold},
   };
 })"""
@@ -425,26 +673,132 @@ def click(target: str | int, index: int = 1, port: int = DEFAULT_PORT) -> dict:
     js = f"""((target, idx) => {{
       const clean = String(target).trim();
       const numMatch = clean.match(/^#?(\\d+)$/);
+      const isVis = (e) => {{
+        if (!e || e.nodeType !== 1) return false;
+        const r = e.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return false;
+        if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) return false;
+        const st = window.getComputedStyle(e);
+        return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity) >= 0.05;
+      }};
+      const isUncovered = (el) => {{
+        const r = el.getBoundingClientRect();
+        const cx = Math.max(0, Math.min(window.innerWidth - 1, Math.round(r.left + r.width / 2)));
+        const cy = Math.max(0, Math.min(window.innerHeight - 1, Math.round(r.top + r.height / 2)));
+        const topEl = document.elementFromPoint(cx, cy);
+        return !topEl || el.contains(topEl) || topEl.contains(el);
+      }};
+      const findTopModal = () => {{
+        const scoreOf = (e) => {{
+          let z = 0;
+          for (let p = e; p && p.nodeType === 1; p = p.parentElement) {{
+            const st = window.getComputedStyle(p);
+            if (st.zIndex !== 'auto') {{
+              const n = parseInt(st.zIndex, 10);
+              if (!Number.isNaN(n) && n > z) z = n;
+            }}
+          }}
+          return z;
+        }};
+        const sem = Array.from(document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).filter((e) => {{
+          if (!isVis(e)) return false;
+          const r = e.getBoundingClientRect();
+          return r.width >= 180 && r.height >= 90 && !(r.width > window.innerWidth * 0.96 && r.height > window.innerHeight * 0.96);
+        }});
+        if (sem.length) {{ sem.sort((a, b) => scoreOf(b) - scoreOf(a)); return sem[0]; }}
+        const center = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2));
+        if (center) {{
+          const chain = [];
+          let fixedOverlay = false;
+          for (let p = center; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {{
+            chain.push(p);
+            const st = window.getComputedStyle(p);
+            if (st.position === 'fixed' || st.position === 'sticky') {{
+              const zi = st.zIndex === 'auto' ? 0 : (parseInt(st.zIndex, 10) || 0);
+              if (zi >= 10 || st.position === 'fixed') fixedOverlay = true;
+            }}
+          }}
+          if (fixedOverlay) {{
+            for (const p of chain) {{
+              const r = p.getBoundingClientRect();
+              const st = window.getComputedStyle(p);
+              const hasSurface = st.backgroundColor && st.backgroundColor !== 'rgba(0, 0, 0, 0)' && st.backgroundColor !== 'transparent';
+              const isDialogSized = r.width >= 180 && r.height >= 90 && (r.width < window.innerWidth * 0.94 || r.height < window.innerHeight * 0.94);
+              if (hasSurface && isDialogSized) return p;
+            }}
+          }}
+        }}
+        return null;
+      }};
+      const sectionLabelFor = (el, root) => {{
+        let cur = el;
+        for (let d = 0; d < 4 && cur && cur !== root && cur !== document.body; d++) {{
+          let prev = cur.previousElementSibling;
+          for (let s = 0; s < 2 && prev; s++) {{
+            const txt = (prev.innerText || '').replace(/\\s+/g, ' ').trim();
+            if (txt && txt.length >= 2 && txt.length <= 36 && !prev.contains(el)) return txt;
+            prev = prev.previousElementSibling;
+          }}
+          cur = cur.parentElement;
+        }}
+        return '';
+      }};
+      const topModal = findTopModal();
+      const scopeRoot = topModal || document;
       let el = null;
       if (numMatch) {{
-        el = document.querySelector('[data-jarvis-id="' + numMatch[1] + '"]');
+        el = scopeRoot.querySelector('[data-jarvis-id="' + numMatch[1] + '"]') || document.querySelector('[data-jarvis-id="' + numMatch[1] + '"]');
+        if (el && (!isVis(el) || (topModal && !topModal.contains(el) && !isUncovered(el)))) el = null;
       }}
+      const norm = (s) => String(s || '').replace(/[₹$€£,.\\-_:;!?()[\\]{{}}]+/g, ' ').replace(/\\s+/g, ' ').trim().toLowerCase();
+      const getLbl = (e) => (e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.getAttribute('title') || e.innerText || e.value || '').replace(/\\s+/g, ' ').trim();
+      const getSearchLbl = (e) => {{
+        const base = getLbl(e);
+        if (!topModal || base.length > 24) return base;
+        const sec = sectionLabelFor(e, topModal);
+        return sec ? (sec + ' ' + base) : base;
+      }};
       if (!el) {{
         const needle = clean.toLowerCase();
-        const pool = Array.from(document.querySelectorAll(
-          'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"]'
-        ));
-        const hits = pool.filter((e) => {{
-          const r = e.getBoundingClientRect();
-          if (r.width < 4 || r.height < 4) return false;
-          const lbl = (e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.getAttribute('title') || e.innerText || e.value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-          return lbl.includes(needle);
-        }});
-        hits.sort((a, b) => {{
-          const al = (a.getAttribute('aria-label') || a.innerText || '').trim().toLowerCase();
-          const bl = (b.getAttribute('aria-label') || b.innerText || '').trim().toLowerCase();
-          return (al === needle ? -1 : 0) - (bl === needle ? -1 : 0);
-        }});
+        const normNeedle = norm(clean);
+        const tokens = normNeedle.split(' ').filter(Boolean);
+        const matchPool = (selectors, compact) => {{
+          const pool = Array.from(scopeRoot.querySelectorAll(selectors));
+          const hits = pool.filter((e) => {{
+            if (!isVis(e)) return false;
+            if (!topModal && !isUncovered(e)) return false;
+            const r = e.getBoundingClientRect();
+            if (compact) {{
+              if (e.children.length > 3 || r.width > window.innerWidth * 0.85 || r.height > 160) return false;
+            }}
+            const raw = getLbl(e);
+            const searchRaw = getSearchLbl(e);
+            if (!raw) return false;
+            const low = searchRaw.toLowerCase();
+            const nl = norm(searchRaw);
+            const baseNl = norm(raw);
+            if (low.includes(needle) || (normNeedle && (nl.includes(normNeedle) || baseNl.includes(normNeedle)))) return true;
+            if (tokens.length >= 2 && tokens.every((t) => nl.includes(t))) return true;
+            return false;
+          }});
+          hits.sort((a, b) => {{
+            const aUnc = isUncovered(a) ? 0 : 1;
+            const bUnc = isUncovered(b) ? 0 : 1;
+            if (aUnc !== bUnc) return aUnc - bUnc;
+            const al = norm(getLbl(a));
+            const bl = norm(getLbl(b));
+            const aFull = norm(getSearchLbl(a));
+            const bFull = norm(getSearchLbl(b));
+            const aEx = (al === normNeedle || aFull === normNeedle) ? 0 : (al.startsWith(normNeedle) ? 1 : 2);
+            const bEx = (bl === normNeedle || bFull === normNeedle) ? 0 : (bl.startsWith(normNeedle) ? 1 : 2);
+            return aEx !== bEx ? aEx - bEx : al.length - bl.length;
+          }});
+          return hits;
+        }};
+        let hits = matchPool('a[href],button,input,textarea,select,[role="button"],[role="link"],[role="searchbox"],[role="textbox"],[role="tab"],[contenteditable="true"]', false);
+        if (!hits.length) {{
+          hits = matchPool('div,span,label,p,li,h3,h4', true).filter((e) => window.getComputedStyle(e).cursor === 'pointer' || norm(getLbl(e)) === normNeedle);
+        }}
         el = hits[Math.max(0, (idx || 1) - 1)] || null;
       }}
       if (!el) return {{ok: false, error: 'Element not found: ' + clean}};
@@ -975,6 +1329,90 @@ def read_page(max_chars: int = 8000, port: int = DEFAULT_PORT) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+import re as _re_tabs
+from urllib.parse import urlparse as _urlparse_tabs
+
+_SENSITIVE_TAB_RE = _re_tabs.compile(
+    r"(?:bank|netbanking|checkout|payment|login|signin|sign-in|oauth|password|1password|bitwarden|wallet|\botp\b|\bupi\b|\b2fa\b|apikey|api[_-]?key|credential|\.env)",
+    _re_tabs.I,
+)
+
+
+def read_tabs(
+    query: str = "",
+    max_tabs: int = 8,
+    max_chars_per_tab: int = 2500,
+    port: int = DEFAULT_PORT,
+) -> dict:
+    """Read pure DOM text across multiple open Chrome tabs (zero screenshots, skips sensitive tabs)."""
+    if not is_connected(port, timeout=0.25):
+        return {"ok": False, "error": "CDP Chrome / extension is not running."}
+    try:
+        t0 = time.monotonic()
+        q = str(query or "").strip().lower()
+        cap_tabs = max(1, min(15, int(max_tabs or 8)))
+        per_tab = max(400, min(8000, int(max_chars_per_tab or 2500)))
+        pages = [p for p in _list_pages(port) if str(p.get("url") or "").startswith(("http://", "https://"))]
+        filtered = [p for p in pages if q in f"{p.get('title', '')} {p.get('url', '')}".lower()] if q else pages
+        out_tabs: list[dict] = []
+        for p in filtered[:cap_tabs]:
+            title = str(p.get("title") or "")
+            url = str(p.get("url") or "")
+            if _SENSITIVE_TAB_RE.search(f"{title} {url}"):
+                origin = ""
+                try:
+                    _u = _urlparse_tabs(url)
+                    origin = f"{_u.scheme}://{_u.netloc}"
+                except Exception:
+                    pass
+                out_tabs.append({
+                    "ok": True,
+                    "title": title,
+                    "url": origin or "[redacted]",
+                    "skipped_sensitive": True,
+                    "text": "",
+                    "headings": [],
+                    "tables": [],
+                })
+                continue
+            ws_url = p.get("webSocketDebuggerUrl")
+            if not ws_url:
+                continue
+            try:
+                res = asyncio.run(_cdp_call(
+                    ws_url,
+                    [("Runtime.evaluate", {"expression": f"{_READ_PAGE_JS}({per_tab})", "returnByValue": True})],
+                    timeout=3.5,
+                ))
+                val = (res[0].get("result") or {}).get("value")
+                if isinstance(val, dict) and val.get("ok"):
+                    out_tabs.append({
+                        "ok": True,
+                        "title": val.get("title") or title,
+                        "url": val.get("url") or url,
+                        "skipped_sensitive": False,
+                        "text": str(val.get("text") or ""),
+                        "headings": val.get("headings") or [],
+                        "tables": val.get("tables") or [],
+                        "truncated": bool(val.get("truncated")),
+                    })
+                else:
+                    out_tabs.append({"ok": False, "title": title, "url": url, "error": "Empty tab read"})
+            except Exception as exc:
+                out_tabs.append({"ok": False, "title": title, "url": url, "error": str(exc)})
+        return {
+            "ok": True,
+            "query": q,
+            "total_open_http_tabs": len(pages),
+            "matched_tabs": len(filtered),
+            "tab_count": len(out_tabs),
+            "tabs": out_tabs,
+            "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 _FILL_FORM_JS = """((profile, overwrite) => {
   const blockedRe = /pass|pwd|otp|pin|cvv|cvc|card|iban|bank|account|routing|ssn|aadhaar|aadhar|pan|captcha|secret|token|one-time-code|cc-/i;
   const aliases = {
@@ -1142,8 +1580,20 @@ def select_option(target: str | int, option_text: str, port: int = DEFAULT_PORT)
         return {"ok": False, "error": str(exc)}
 
 
-_SKIP_AD_JS = r"""((skipIntros) => {
-  const hostOk = /(youtube\.com|primevideo\.com|hotstar\.com|netflix\.com|twitch\.tv|jiocinema\.com|sonyliv\.com)/i.test(location.hostname || '');
+_SKIP_AD_JS = r"""(async (skipIntros) => {
+  const host = (location.hostname || '').toLowerCase();
+  const isYouTube = /(^|\.)youtube\.com$/.test(host);
+  const hostOk = /(youtube\.com|primevideo\.com|hotstar\.com|netflix\.com|twitch\.tv|jiocinema\.com|sonyliv\.com)/i.test(host);
+  const isVis = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const st = window.getComputedStyle(el);
+    if (r.width < 12 || r.height < 12 || st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    return true;
+  };
+  const labelOf = (el) => (el.getAttribute('aria-label') || el.innerText || '').replace(/\s+/g, ' ').trim();
+  const isCountdown = (low) => /\bskip\s+in\s+\d+/.test(low) || /^\d+\s*$/.test(low);
   const adSelectors = [
     'button.ytp-skip-ad-button',
     'button.ytp-ad-skip-button',
@@ -1154,33 +1604,44 @@ _SKIP_AD_JS = r"""((skipIntros) => {
     'button[aria-label*="Skip Ad" i]',
     'button[aria-label*="Skip ad" i]',
   ];
+  const tryEl = async (el, kind, lbl) => {
+    const r = el.getBoundingClientRect();
+    const cx = Math.round(r.left + r.width / 2);
+    const cy = Math.round(r.top + r.height / 2);
+    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return null;
+    const player = isYouTube ? el.closest('.html5-video-player') : null;
+    if (isYouTube && (!player || !player.classList.contains('ad-showing'))) return null;
+    try { el.click(); } catch {}
+    await new Promise((res) => setTimeout(res, 220));
+    const stillAd = isYouTube
+      ? !!(player && player.classList.contains('ad-showing') && el.isConnected && isVis(el))
+      : !!(el.isConnected && isVis(el));
+    if (!stillAd) return {ok: true, skipped: true, via: 'cdp', kind, label: lbl.slice(0, 40), url: location.href};
+    return {ok: true, skipped: false, needs_real_click: true, via: 'cdp', kind, label: lbl.slice(0, 40), x: cx, y: cy, url: location.href};
+  };
+  if (isYouTube && !document.querySelector('.html5-video-player.ad-showing')) return {ok: true, skipped: false};
   for (const sel of adSelectors) {
     const el = document.querySelector(sel);
-    if (!el) continue;
-    const r = el.getBoundingClientRect();
-    const st = window.getComputedStyle(el);
-    if (r.width < 4 || r.height < 4 || st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) continue;
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-    const lbl = (el.getAttribute('aria-label') || el.innerText || 'Skip Ad').replace(/\s+/g, ' ').trim().slice(0, 40);
-    el.click();
-    return {ok: true, skipped: true, via: 'cdp', kind: 'ad', label: lbl, url: location.href};
+    if (!isVis(el)) continue;
+    const lbl = labelOf(el) || 'Skip Ad';
+    if (isCountdown(lbl.toLowerCase())) continue;
+    const out = await tryEl(el, 'ad', lbl);
+    if (out) return out;
   }
   if (!hostOk) return {ok: true, skipped: false};
   const btns = Array.from(document.querySelectorAll('button,[role="button"]'));
   for (const el of btns) {
-    const r = el.getBoundingClientRect();
-    const st = window.getComputedStyle(el);
-    if (r.width < 4 || r.height < 4 || st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) continue;
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-    const lbl = (el.getAttribute('aria-label') || el.innerText || '').replace(/\s+/g, ' ').trim();
+    if (!isVis(el)) continue;
+    const lbl = labelOf(el);
     const low = lbl.toLowerCase();
-    if (low === 'skip ad' || low === 'skip ads' || low.startsWith('skip ad') || low === 'skip') {
-      el.click();
-      return {ok: true, skipped: true, via: 'cdp', kind: 'ad', label: lbl.slice(0, 40), url: location.href};
+    if (isCountdown(low)) continue;
+    if (low === 'skip ad' || low === 'skip ads' || low.startsWith('skip ad') || (low === 'skip' && (!isYouTube || el.closest('.html5-video-player.ad-showing')))) {
+      const out = await tryEl(el, 'ad', lbl);
+      if (out) return out;
     }
     if (skipIntros && (low === 'skip intro' || low === 'skip recap' || low === 'skip credits')) {
-      el.click();
-      return {ok: true, skipped: true, via: 'cdp', kind: 'intro', label: lbl.slice(0, 40), url: location.href};
+      const out = await tryEl(el, 'intro', lbl);
+      if (out) return out;
     }
   }
   return {ok: true, skipped: false};
@@ -1188,7 +1649,7 @@ _SKIP_AD_JS = r"""((skipIntros) => {
 
 
 def try_skip_ad(skip_intros: bool = False, port: int = DEFAULT_PORT) -> dict:
-    """Scan open CDP Chrome video tabs and click an active Skip Ad / Skip Intro button without stealing focus."""
+    """Scan open CDP Chrome video tabs and click an active Skip Ad / Skip Intro button (using trusted CDP mouse click if needed)."""
     if not is_connected(port, timeout=0.18):
         return {"ok": False, "skipped": False, "error": "CDP Chrome not connected"}
     try:
@@ -1205,12 +1666,34 @@ def try_skip_ad(skip_intros: bool = False, port: int = DEFAULT_PORT) -> dict:
         try:
             res = asyncio.run(_cdp_call(
                 ws_url,
-                [("Runtime.evaluate", {"expression": f"{_SKIP_AD_JS}({'true' if skip_intros else 'false'})", "returnByValue": True})],
-                timeout=1.5,
+                [("Runtime.evaluate", {"expression": f"{_SKIP_AD_JS}({'true' if skip_intros else 'false'})", "returnByValue": True, "awaitPromise": True})],
+                timeout=2.2,
             ))
             val = (res[0].get("result") or {}).get("value")
             if isinstance(val, dict) and val.get("skipped"):
                 return val
+            if isinstance(val, dict) and val.get("needs_real_click") and val.get("x") is not None and val.get("y") is not None:
+                cx, cy = float(val["x"]), float(val["y"])
+                asyncio.run(_cdp_call(
+                    ws_url,
+                    [
+                        ("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy}),
+                        ("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1}),
+                        ("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1}),
+                    ],
+                    timeout=1.5,
+                ))
+                time.sleep(0.22)
+                chk = asyncio.run(_cdp_call(
+                    ws_url,
+                    [("Runtime.evaluate", {"expression": "!!document.querySelector('.html5-video-player.ad-showing .ytp-skip-ad-button, .html5-video-player.ad-showing .ytp-ad-skip-button, .html5-video-player.ad-showing .ytp-ad-skip-button-modern')", "returnByValue": True})],
+                    timeout=1.2,
+                ))
+                still_open = bool((chk[0].get("result") or {}).get("value"))
+                if not still_open:
+                    val["skipped"] = True
+                    val["via"] = "cdp_trusted"
+                    return val
         except Exception:
             continue
     return {"ok": True, "skipped": False}
@@ -1259,7 +1742,7 @@ CDP_TOOLS = [
     },
     {
         "name": "cdp_scroll",
-        "description": "Scroll down/up/left/right inside the fast CDP Chrome tab (supports inner scrollable panes like Azure blades) and return the newly visible DOM items.",
+        "description": "Scroll down/up/left/right inside the fast CDP/extension Chrome tab — OR pass target='<theater/venue/item name>' to instantly search the full DOM and scroll straight to it in ~15ms (returns found=false immediately if missing, avoiding repeated scrolling!).",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -1283,6 +1766,18 @@ CDP_TOOLS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {"max_chars": {"type": "NUMBER", "description": "Max characters to return (default 8000, max 20000)."}},
+        },
+    },
+    {
+        "name": "cdp_read_tabs",
+        "description": "Read clean DOM text across multiple open Chrome tabs at once (pure DOM, zero screenshots, automatically skips bank/login/payment/OTP tabs). Ideal for comparing products, summarizing open PRs/docs, or finding which tab contains something.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "Optional substring filter matching tab title or URL (e.g. 'github', 'laptop', 'amazon')."},
+                "max_tabs": {"type": "NUMBER", "description": "Max open tabs to read (default 8, max 15)."},
+                "max_chars_per_tab": {"type": "NUMBER", "description": "Max characters per tab (default 2500, max 8000)."},
+            },
         },
     },
 ]

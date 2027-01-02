@@ -348,7 +348,7 @@ class Navigation(unittest.TestCase):
         names=[t['name'] for t in j.TOOLS[0]['functionDeclarations']]
         for name in (*nav.WATCH_NAMES,'hover_screen','execute_goal'):
             self.assertEqual(names.count(name),1)
-        self.assertIn("default 12", str(j.TOOLS))
+        self.assertIn("unlimited", str(j.TOOLS))
 
     def test_done_rejected_when_remaining_steps_returned_then_completes(self):
         seen_history = []

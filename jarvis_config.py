@@ -131,6 +131,39 @@ def apply_env_defaults() -> None:
                 os.environ[k] = v
 
 
+def get_env_setting(key: str, default: str = "") -> str:
+    """Read a live setting from os.environ or .env files (via jarvis_groq's mtime-cached reader)."""
+    try:
+        import jarvis_groq
+        return jarvis_groq.get_live_env(key, default)
+    except Exception:
+        val = os.environ.get(key)
+        return val if val is not None else default
+
+
+def load_groq_keys() -> list[str]:
+    """Return configured Groq API keys via jarvis_groq's live .env reader."""
+    try:
+        import jarvis_groq
+        return jarvis_groq.load_groq_keys()
+    except Exception:
+        return []
+
+
+ACCENT_PRESETS: dict[str, dict[str, object]] = {
+    "cyan": {"label": "Cyan", "swatch": (34, 211, 238)},
+    "blue": {"label": "Blue", "swatch": (59, 130, 246)},
+    "violet": {"label": "Violet", "swatch": (139, 92, 246)},
+    "emerald": {"label": "Emerald", "swatch": (16, 185, 129)},
+    "amber": {"label": "Amber", "swatch": (245, 158, 11)},
+}
+
+
+def load_ui_settings() -> dict[str, object]:
+    """Minimal UI preset settings used by doc_maker.py accent theming."""
+    return {"accent": str(get_env_setting("JARVIS_ACCENT", "blue") or "blue").strip().lower()}
+
+
 def _env_key_sort_key(name: str) -> tuple[int, int, str]:
     up = name.upper()
     if up.startswith("GEMINI_API_KEY"):

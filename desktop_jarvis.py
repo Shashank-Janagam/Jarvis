@@ -66,12 +66,21 @@ import jarvis_ext_bridge as _ext_mod
 EXT_BRIDGE = _ext_mod.ExtensionBridge()
 cdp = _ext_mod.WebDomFacade(EXT_BRIDGE, _cdp_raw)
 import jarvis_monitor as mon
+import jarvis_planner as _planner_mod
+import jarvis_tools as _tools_mod
+import jarvis_whatsapp as _wa_mod
+import jarvis_windows as _win_mod
 import jarvis_clipboard_history as clip_hist
 import jarvis_notifications as notif_mod
 import jarvis_routines as routines
 import jarvis_system as sys_ctrl
 import jarvis_annotate as annotate_mod
 import jarvis_forms as forms_mod
+import jarvis_decisions as decisions
+import jarvis_hotkeys as hotkeys_mod
+import jarvis_playbooks as playbooks_mod
+import jarvis_modes as modes_mod
+import jarvis_goal_pause as goal_pause
 
 NOTIF_MONITOR = notif_mod.NotificationMonitor()
 
@@ -233,19 +242,269 @@ TOOLS = [
             {
                 "name": "delete_chat_message",
                 "description": (
-                    "Delete/unsend a message in WhatsApp (or Telegram/Discord/Slack/Teams) where there is NO direct Delete button. "
-                    "Automatically finds the message bubble in the active chat thread, right-clicks it (or hovers its menu chevron), "
+                    "Delete/unsend one or multiple messages in WhatsApp (or Telegram/Discord/Slack/Teams) where there is NO direct Delete button. "
+                    "Automatically finds each message bubble in the active chat thread, opens its context menu (right-click/hover), "
                     "clicks Delete, and selects 'Delete for everyone' or 'Delete for me'. "
-                    "Pass message='last' to delete the most recent matching outgoing message, or a short snippet of the message text."
+                    "Pass message='last' to delete the most recent matching outgoing message(s), or a short snippet. "
+                    "To delete multiple messages (e.g. 'last 3 messages'), pass count=3 in ONE call — Jarvis deletes them sequentially one after the other without Selection Mode."
                 ),
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
-                        "message": {"type": "STRING", "description": "Snippet of the message text to delete, or 'last' for the most recent outgoing message."},
+                        "message": {"type": "STRING", "description": "Snippet of the message text to delete, or 'last' for the most recent outgoing message(s)."},
                         "scope": {"type": "STRING", "description": "'everyone' (Delete for everyone / unsend) or 'me' (Delete for me). Default 'me'."},
                         "contact": {"type": "STRING", "description": "Optional contact name to verify the active chat header before deleting."},
                         "app": {"type": "STRING", "description": "Chat app name (default 'whatsapp')."},
+                        "count": {"type": "INTEGER", "description": "Number of recent matching messages to delete in ONE call (default 1, max 20)."},
                     },
+                },
+            },
+            {
+                "name": "whatsapp_digest",
+                "description": (
+                    "Read unread WhatsApp chats from the fast sidebar DocumentControl reader (no screenshots) "
+                    "and return a redacted summary of unread messages. Set filter_file_requests=true to list only "
+                    "chats asking you to send a file, resume, PDF, photo, or document."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "filter_file_requests": {"type": "BOOLEAN", "description": "Only return unread chats asking for a file/document."},
+                        "max_items": {"type": "NUMBER", "description": "Maximum unread chats to return (default 20)."},
+                    },
+                },
+            },
+            {
+                "name": "app_audio",
+                "description": (
+                    "Per-Application Windows Volume Mixer: list active audio apps or adjust volume/mute for a SPECIFIC app "
+                    "(e.g. Spotify, Chrome, Discord, VLC, Edge, Teams) without changing master volume. Supports duck_others."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": {"type": "STRING", "description": "One of: 'list', 'set', 'up', 'down', 'mute', 'unmute', 'toggle_mute', 'duck_others'."},
+                        "app": {"type": "STRING", "description": "Target app name (e.g. 'Spotify', 'Chrome', 'Discord'). Omit for 'list'."},
+                        "value": {"type": "INTEGER", "description": "Volume % (0-100) for 'set', or relative step % (default 15) for 'up'/'down'."},
+                        "duck_to": {"type": "INTEGER", "description": "For 'duck_others', volume % for other apps (default 20)."},
+                    },
+                    "required": ["action"],
+                },
+            },
+            {
+                "name": "smart_snip",
+                "description": (
+                    "Smart Region, Thumbnail & QR Auto-Cropper: captures ONLY the requested thumbnail, image, card, QR code, "
+                    "popup, chart, code block, or active window bounds (excluding taskbar/browser chrome), saves to Pictures\\Snips, "
+                    "copies to clipboard, and optionally opens (open=true) or sends to WhatsApp/another app."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "mode": {"type": "STRING", "description": "'auto' (default), 'thumbnail', 'qr', 'popup', 'card', 'chart', 'code', or 'window'."},
+                        "target": {"type": "STRING", "description": "Text/title/channel name of the specific thumbnail/card/item to crop."},
+                        "box": {"type": "ARRAY", "items": {"type": "NUMBER"}, "description": "Optional [x1, y1, x2, y2] in 0..1000 screen coords."},
+                        "open": {"type": "BOOLEAN", "description": "True to open the cropped image immediately after saving."},
+                        "folder": {"type": "STRING", "description": "Optional save folder ('Pictures', 'Screenshots', 'Desktop', 'Downloads', 'Documents')."},
+                        "filename": {"type": "STRING", "description": "Optional custom PNG filename."},
+                        "copy_clipboard": {"type": "BOOLEAN", "description": "True (default) to copy cropped image to clipboard."},
+                        "destination": {"type": "STRING", "description": "Optional send destination ('whatsapp', 'active', or app name)."},
+                        "app": {"type": "STRING", "description": "Optional target app alias."},
+                        "contact": {"type": "STRING", "description": "Optional recipient contact name when sending."},
+                        "caption": {"type": "STRING", "description": "Optional caption."},
+                        "send": {"type": "BOOLEAN", "description": "True (default) to send immediately."},
+                    },
+                },
+            },
+            {
+                "name": "smart_write",
+                "description": (
+                    "Context-Aware Tone Rewriter & Clean Code Paster: rewrites/polishes drafts in Gmail/LinkedIn/Slack/Teams/WhatsApp, "
+                    "turns rough notes/Tenglish into crisp English, rewrites clipboard text, or writes/fixes LeetCode/IDE code via atomic Ctrl+V paste. "
+                    "Keep using type_text for normal verbatim chat replies."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "instruction": {"type": "STRING", "description": "What to write, rewrite, solve, or adjust."},
+                        "text": {"type": "STRING", "description": "Optional rough notes/Tenglish thoughts."},
+                        "source": {"type": "STRING", "description": "'auto' (default), 'focused', 'clipboard', or 'notes'."},
+                        "mode": {"type": "STRING", "description": "'auto' (default), 'prose', or 'code'."},
+                        "tone": {"type": "STRING", "description": "'polite', 'concise', 'formal', 'casual', 'friendly', 'executive', 'apology', 'recruiter'."},
+                        "destination": {"type": "STRING", "description": "'active' (default) or 'clipboard'."},
+                        "replace": {"type": "BOOLEAN", "description": "True to replace existing draft/code in place."},
+                        "include_screen": {"type": "BOOLEAN", "description": "True when solving a problem shown on screen."},
+                    },
+                    "required": ["instruction"],
+                },
+            },
+            {
+                "name": "memory_vault",
+                "description": (
+                    "Long-Term Personal Memory Graph (memory.json with 256-dim Gemini embeddings): save, recall, update/settle, list, "
+                    "or forget personal facts, IDs, dates, or commitments ('Rohit owes me 1200', 'bike insurance renews Oct 14'). "
+                    "Never store passwords, OTPs, PINs, CVVs, or API keys."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": {"type": "STRING", "description": "'save', 'recall', 'update', 'forget', or 'list'."},
+                        "text": {"type": "STRING", "description": "Fact(s) to save or updated wording."},
+                        "query": {"type": "STRING", "description": "Natural-language search query for recall/update/forget."},
+                        "status": {"type": "STRING", "description": "'active', 'settled', or 'archived'."},
+                        "category": {"type": "STRING", "description": "'finance', 'schedule', 'contact', 'id', 'preference', 'personal'."},
+                        "subject": {"type": "STRING", "description": "Person/topic filter."},
+                        "upcoming_days": {"type": "INTEGER", "description": "Filter active items due within N days."},
+                        "include_settled": {"type": "BOOLEAN", "description": "Include settled items."},
+                        "clear_all": {"type": "BOOLEAN", "description": "Requires confirm=True when forgetting all memories."},
+                        "confirm": {"type": "BOOLEAN", "description": "Confirmation flag for clear_all=True."},
+                    },
+                    "required": ["action"],
+                },
+            },
+            {
+                "name": "recall_screen_history",
+                "description": "Visual Time-Machine: search rolling 60-min screen history for past errors, prices, repos, or pages and optionally reopen.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "query": {"type": "STRING", "description": "What to recall."},
+                        "time_ago_minutes": {"type": "NUMBER", "description": "Approx minutes ago."},
+                        "window_minutes": {"type": "NUMBER", "description": "Search within last N minutes."},
+                        "app": {"type": "STRING", "description": "Optional app/site filter."},
+                        "reopen": {"type": "BOOLEAN", "description": "True to reopen/focus matched URL or window."},
+                    },
+                    "required": ["query"],
+                },
+            },
+            {
+                "name": "xray_screen",
+                "description": "Live Screen X-Ray: read what is currently on screen and run a background live web price/deal/repo/product lookup without switching tabs.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "query": {"type": "STRING", "description": "What to check or look up online."},
+                        "focus": {"type": "STRING", "description": "Optional hint: 'price', 'deal', 'repo', 'product', or 'specs'."},
+                    },
+                    "required": ["query"],
+                },
+            },
+            {
+                "name": "transform_and_send_file",
+                "description": "Offline file shrinker (under max_kb), converter (DOCX/DOC/RTF->PDF, PNG/JPG/WEBP/BMP/PDF), PDF page extractor, and optional instant sender/uploader.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "file_query": {"type": "STRING", "description": "Filename or keywords."},
+                        "path": {"type": "STRING", "description": "Optional exact path."},
+                        "file_type": {"type": "STRING", "description": "Optional type hint ('pdf', 'image', 'doc')."},
+                        "folder": {"type": "STRING", "description": "Optional folder hint."},
+                        "time_filter": {"type": "STRING", "description": "Optional filter ('today', 'yesterday', 'recent')."},
+                        "target_format": {"type": "STRING", "description": "'jpg', 'png', 'webp', 'bmp', or 'pdf'."},
+                        "max_kb": {"type": "NUMBER", "description": "Target max KB (e.g. 200 or 1024)."},
+                        "pages": {"type": "STRING", "description": "1-based PDF pages (e.g. '1-2', '1,3')."},
+                        "max_width": {"type": "INTEGER", "description": "Max pixel width."},
+                        "max_height": {"type": "INTEGER", "description": "Max pixel height."},
+                        "trim_margins": {"type": "BOOLEAN", "description": "Trim outer whitespace."},
+                        "destination": {"type": "STRING", "description": "Optional: 'whatsapp', 'active', or app name."},
+                        "app": {"type": "STRING", "description": "Optional destination app alias."},
+                        "contact": {"type": "STRING", "description": "Optional recipient contact."},
+                        "caption": {"type": "STRING", "description": "Optional caption."},
+                        "send": {"type": "BOOLEAN", "description": "True (default) to send immediately."},
+                    },
+                },
+            },
+            {
+                "name": "compare_disk_files",
+                "description": "Multi-Doc Cross-Compare & Folder Q&A: compare 2+ files or answer across PDFs/docs in a folder without opening viewers.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "question": {"type": "STRING", "description": "What to compare or answer."},
+                        "files": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Optional list of filenames/paths."},
+                        "query": {"type": "STRING", "description": "Optional file search query."},
+                        "file_type": {"type": "STRING", "description": "Optional file type filter."},
+                        "folder": {"type": "STRING", "description": "Optional folder filter."},
+                        "time_filter": {"type": "STRING", "description": "Optional time filter."},
+                        "mode": {"type": "STRING", "description": "'auto', 'compare', or 'search'."},
+                        "max_files": {"type": "INTEGER", "description": "Max files to read (default 6)."},
+                    },
+                    "required": ["question"],
+                },
+            },
+            {
+                "name": "list_installed_apps",
+                "description": "Check installed Windows Start Menu / Store / UWP apps (separate from browser PWAs) to verify whether an app is installed.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "query": {"type": "STRING", "description": "Optional app name filter."},
+                        "refresh": {"type": "BOOLEAN", "description": "Refresh app cache (default true)."},
+                    },
+                },
+            },
+            {
+                "name": "create_document",
+                "description": "Auto Slide & Document Maker: generates styled editable .pptx decks, .docx reports, .pdf docs (needs fpdf2), or .xlsx workbooks from a topic, local file(s), clipboard, or screen, and opens or sends them.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "instruction": {"type": "STRING", "description": "What slides/report/workbook to generate."},
+                        "format_type": {"type": "STRING", "description": "'auto', 'pptx', 'docx', 'pdf', or 'xlsx'."},
+                        "source": {"type": "STRING", "description": "'auto', 'topic', 'file', 'files', 'screen', or 'clipboard'."},
+                        "source_query": {"type": "STRING", "description": "Filename/keywords if building from a local file."},
+                        "source_path": {"type": "STRING", "description": "Exact source path."},
+                        "files": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "2+ filenames/paths to combine."},
+                        "folder": {"type": "STRING", "description": "Optional folder filter."},
+                        "time_filter": {"type": "STRING", "description": "Optional recency filter."},
+                        "include_screen": {"type": "BOOLEAN", "description": "Include active screen content."},
+                        "use_web_search": {"type": "BOOLEAN", "description": "Include web search facts."},
+                        "title": {"type": "STRING", "description": "Optional title."},
+                        "theme": {"type": "STRING", "description": "Optional theme ('auto' default)."},
+                        "slide_count": {"type": "INTEGER", "description": "Optional slide count."},
+                        "tone": {"type": "STRING", "description": "Optional tone."},
+                        "output_dir": {"type": "STRING", "description": "Optional save folder."},
+                        "open_file": {"type": "BOOLEAN", "description": "Open created file when done."},
+                        "send_to": {"type": "STRING", "description": "Optional WhatsApp recipient."},
+                        "app": {"type": "STRING", "description": "Optional destination app."},
+                    },
+                    "required": ["instruction"],
+                },
+            },
+            {
+                "name": "reminder",
+                "description": "Persistent Timers & Work Reminders (reminders.json, soft chime, works online & offline): set, list, cancel, or snooze reminders with natural times ('in 10 minutes', 'at 5:30 PM', 'tomorrow at 9 AM').",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": {"type": "STRING", "description": "'set', 'list', 'cancel', or 'snooze'."},
+                        "task": {"type": "STRING", "description": "Reminder text."},
+                        "when": {"type": "STRING", "description": "Natural time expression."},
+                        "seconds": {"type": "NUMBER", "description": "Optional delay in seconds."},
+                        "id": {"type": "STRING", "description": "Reminder ID for cancel/snooze."},
+                        "query": {"type": "STRING", "description": "Keyword match for cancel/snooze."},
+                        "include_context": {"type": "BOOLEAN", "description": "Save active window/URL snapshot."},
+                        "include_history": {"type": "BOOLEAN", "description": "Include fired/cancelled items in list."},
+                        "cancel_all": {"type": "BOOLEAN", "description": "Cancel all active reminders."},
+                    },
+                    "required": ["action"],
+                },
+            },
+            {
+                "name": "hologram_files",
+                "description": "3D Hologram File View: floats recent/matching files as a frosted scrollable orbital carousel with thumbnails and Open/Read/Send buttons.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": {"type": "STRING", "description": "'show', 'next', 'prev', 'focus', or 'close'."},
+                        "query": {"type": "STRING", "description": "Optional filename/keyword filter."},
+                        "file_type": {"type": "STRING", "description": "Optional type ('pdf', 'ppt', 'word', 'excel', 'image', 'zip')."},
+                        "time_filter": {"type": "STRING", "description": "'recent', 'today', 'yesterday', 'week', or 'month'."},
+                        "folder": {"type": "STRING", "description": "Optional folder filter."},
+                        "index": {"type": "INTEGER", "description": "1-based index for 'focus'."},
+                        "limit": {"type": "INTEGER", "description": "Card count (1..8, default 8)."},
+                    },
+                    "required": ["action"],
                 },
             },
             {
@@ -265,13 +524,15 @@ TOOLS = [
             {
                 "name": "execute_goal",
                 "description": (
-                    "Use for finding an item beyond the current view, unfamiliar navigation, hidden settings, and model switches. Pass the complete original goal, including the desired result. The planner can search, reveal off-screen items and backtrack."
+                    "LAST-RESORT AUTONOMOUS AGENT (uses a separate REST planner — adds ~2-3s per step and risks 429/503 stalls). "
+                    "In Drive mode, NEVER call this for visible web flows, movie bookings, <canvas> seat maps, payment/QR selection, or screenshot+send — even when the user combines several clauses ('select 3 seats, proceed to pay, pick QR, send to Sai Teja'). Execute those directly step-by-step over the live WebSocket with `open_app`, `cdp_navigate`/`cdp_click`/`cdp_type`/`cdp_select`/`cdp_scroll`, `click_ui_element`, `click_tag`, `type_text`, `click_screen(x, y)`, and `screenshot_and_send`. "
+                    "ONLY call `execute_goal` when: (1) Background mode needs hidden-tab automation (`active: false`), or (2) direct tools repeatedly fail/stall on an unfamiliar UI."
                 ),
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
                         "goal": {"type": "STRING", "description": "The full user goal to accomplish and verify."},
-                        "max_steps": {"type": "NUMBER", "description": "Maximum plan/act/verify iterations (default 12, max 15)."},
+                        "max_steps": {"type": "NUMBER", "description": "Maximum plan/act/verify iterations (0 or omit = unlimited with loop/stall guards)."},
                     },
                     "required": ["goal"],
                 },
@@ -756,11 +1017,64 @@ TOOLS[0]["functionDeclarations"].extend([
         "description": "Immediately clear all on-screen visual annotations.",
         "parameters": {"type": "OBJECT", "properties": {}},
     },
+    {
+        "name": "set_operating_mode",
+        "description": (
+            "Switch Jarvis's operating mode: 'drive' (full desktop control, default) or "
+            "'background' (control target windows via Chrome DOM, UIA patterns, or Win32 PostMessage without hijacking the cursor)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode": {"type": "STRING", "description": "'drive' or 'background'."},
+            },
+            "required": ["mode"],
+        },
+    },
+    {
+        "name": "get_operating_mode",
+        "description": "Return the current operating mode ('drive' or 'background').",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "pause_goal",
+        "description": "Pause the currently running execute_goal task without cancelling or forgetting it.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {"reason": {"type": "STRING"}},
+        },
+    },
+    {
+        "name": "resume_goal",
+        "description": "Resume a paused execute_goal task after the user interrupted with their mouse/keyboard or asked to pause.",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "set_auto_next",
+        "description": "Enable or disable automatic advancing to the next Instagram Reel or YouTube Short when the current video finishes playing (instant inside Chrome extension, zero LLM cost).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "enabled": {"type": "BOOLEAN", "description": "True to turn on auto-next, False to stop."},
+            },
+            "required": ["enabled"],
+        },
+    },
 ])
 TOOLS[0]["functionDeclarations"].append({
     "name": "open_settings",
     "description": "Open the Jarvis Settings & Memory control window (style, preferences, 24h activity, behavior, monitor rules, clear memory).",
     "parameters": {"type": "OBJECT", "properties": {}},
+})
+TOOLS[0]["functionDeclarations"].append({
+    "name": "get_site_playbook",
+    "description": "Inspect built-in/custom site automation playbook rules (e.g. bookmyshow, azure, github, youtube, amazon/flipkart) used by the goal planner.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "url_or_query": {"type": "STRING", "description": "Optional URL, domain, or site name. Omit to list all playbook IDs."},
+        },
+    },
 })
 TOOLS[0]["functionDeclarations"].append({
     "name": "read_image_text",
@@ -775,6 +1089,7 @@ SYSTEM_INSTRUCTION = (
     "You are Jarvis, an intelligent, perceptive, and precise Windows desktop AI assistant. "
     "USER & SPEECH CONTEXT: The user is in India speaking Indian English and Telugu (Tenglish). Expect Indian apps/sites and pronunciation (Swiggy, Zomato, Amazon, Flipkart, NetMirror, Cốc Cốc / Cocoa / Kaka browser, WhatsApp, Spotify) — NEVER misinterpret 'Swiggy' or 'click add' as unrelated Vietnamese sites like 'Shopee' or 'Tiki' unless explicitly spelled out. Conversational corrections or reactions like 'No', 'Wait', 'Wrong', or 'Okay' are NOT UI button names — NEVER call click_ui_element({'name': 'NO'}) unless a confirmation dialog is visibly open. "
     "ACT FIRST, SPEAK AFTER: When the user gives a command, call the tool IMMEDIATELY with ZERO spoken preamble before the tool call. "
+    "NO MID-TASK CHATTER, JOKES, OR PREMATURE CLAIMS (TASK COMPLETION FIRST): While executing a multi-step task, stay focused and SILENT — do NOT crack jokes, make comedy/commentary, give play-by-play narration, or claim intermediate steps are 'done' ('seat selection done', 'payment open') until the live screen actually proves the ENTIRE task succeeded. Speak ONLY: (1) a brief factual blocker/clarification if genuinely stuck, or (2) ONE short confirmation phrase after everything requested is verified complete. Check every detail of the user's request (e.g. date like 'tomorrow'/'SAT 02 JAN', theater name, ticket count, time) BEFORE claiming something is missing. NEVER press `['alt', 'left']` unless the user explicitly asks to go back. When calling `cdp_click`, pass the DOM item's `id` in `target` (e.g. `target='16', index=1`) — NEVER put the DOM `id` inside `index`! "
     "SCREEN-FIRST DECISION MAKING: Use the latest live frame already in context before EVERY decision, answer, or tool call — NEVER assume what app, tab, chat, modal, or state is open from earlier turns or memory. Verify the active window/chat header, loading state, and any popup or wrong screen from the live frame and act immediately when it is clear; only call `see_screen()` if the frame is missing, stale, or genuinely unclear. "
     "ONE ACTION, THEN VERIFY: Issue ONE mutating action at a time (only pair clicking an Edit box directly with `type_text` when clearly needed). After clicking any button, opening an app, pressing a shortcut, or submitting a form, STOP and inspect the fresh screenshot to verify whether the goal or step is ALREADY reached before issuing another action — never chain multiple blind clicks or retries in the same batch. "
     "CONFIRMATION POPUPS & TWO-STEP ACTIONS (ALL APPS): Clicking a Delete/Trash/Dustbin icon, Remove, Clear, Discard, Reset, Uninstall, Logout, Leave, Send, Save, or Add button often ONLY OPENS a confirmation popup or option modal — it does NOT finish the action yet! ALWAYS inspect the fresh screenshot (and check `confirmation_popup_open` / `popup_buttons` in the tool result) right after clicking. While ANY popup/dialog is still open (e.g. 'Delete for everyone' / 'Delete for me' / 'Move to Trash' / 'Are you sure?' / 'Confirm' / 'Remove' / 'Discard' / 'Add Item' / 'Cancel'), NEVER say 'Deleted!', 'Removed!', 'Added!', or 'Done!' — complete the exact confirmation button (or ask the user if ambiguous, e.g. 'Delete for me' vs 'Delete for everyone', or for unexpected destructive actions), THEN verify the popup closed and the item is actually gone/updated before confirming completion. "
@@ -792,7 +1107,7 @@ SYSTEM_INSTRUCTION = (
     "6. STOP IMMEDIATELY: If the user interrupts or says stop/cancel/wait, stop immediately and NEVER resume unless asked again. If the user asks you to quit, exit, shut down, or terminate yourself ('terminate yourself', 'quit jarvis', 'close yourself'), call `quit_jarvis` immediately (do NOT use `close_window` on Jarvis).\n"
     "7. MESSAGE DICTATION & TENGLISH: When typing messages into WhatsApp or any chat, type the user's words verbatim (do NOT paraphrase). If the user speaks Telugu, transliterate it into English/Roman letters (Tenglish, e.g. 'Baane extralu chesthunnav') by default, unless they explicitly ask for Telugu script.\n"
     "8. SEARCH, CHAT & ITEM NAVIGATION (ALL APPS): Works across WhatsApp Web, LinkedIn Messaging, Instagram DMs, Telegram, Discord, Slack, Teams, Gmail, Spotify, File Explorer, and any app/site with a list or search bar. On WhatsApp Web, left-rail buttons are `'Chats'`, `'Status'`/`'Updates'`, `'Calls'`, `'Channels'`, `'Meta AI'`. Distinguish OPEN/GO TO vs SEARCH-ONLY carefully: (a) When asked to OPEN, GO TO, SWITCH TO, PLAY, or MESSAGE a specific chat, contact, channel, song, folder, or item (`'Go to Shashank chat'`, `'Open Vinay chat'`, `'Go to Pardha Kalyan chat'`, `'Message ...'`; for `'my number'`/`'myself'` in chat apps, target `'You'`): CHECK THE LIVE SCREEN FIRST — NEVER USE THE SEARCH BAR FOR SOMETHING ALREADY VISIBLE! (1) If the target chat/page/item is ALREADY open (verify the header/title on the live screenshot), proceed directly inside it without searching or clicking the sidebar. (2) If the target chat, contact, video, episode, song, product, or item is ALREADY visibly shown anywhere in the list/results on the current screen (even if another chat is currently open on the right!), click it directly (`click_ui_element(name=name)` or `click_tag(tag_id)`). (3) ONLY when it is genuinely NOT visible on the current screen (or an old search filter is hiding it) should you click the app/page's search input box (`'Search or start a new chat'` on WhatsApp, `'Search messages'`/`'Search'` on other apps — NEVER click nav tabs like `'Chats'`, `'New chat'`, or the browser `'Address and search bar'`): clicking the search input automatically clears old text and focuses it. Then call `type_text` ONCE (`press_enter=False` for live-filtering chat/sidebar search boxes like WhatsApp, LinkedIn Messaging, Instagram DMs, Slack, Teams; `press_enter=True` where results require submitting), inspect the returned screenshot in the NEXT step of this same turn, and IMMEDIATELY play/open the result in this same turn (on Spotify/media apps, click `'Play <title>'` `Button` or track row rather than plain song-title `Hyperlink` text with `index=1`; on chats/folders/lists, click the matching result row `click_ui_element(name=name)` or `index=1`) — NEVER stop after typing and wait for `'Open it'`. Only click `'Type a message'`/`'Write a message'` AFTER the target chat is open and you are sending a message. (b) When ONLY asked to SEARCH or FIND (`'Search for Vinay'`, `'Find ...'` without asking to open/play/message): click the search bar (auto-clearing old text), call `type_text` once, and STOP there with the results visible WITHOUT clicking or opening any item/chat (do NOT click `'End icon button'` or `'Search'` again).\n"
-    "9. AUTOMATIC TASK ROUTING, FAST CHAT SEND, WAITING & MONITORING: There is no manual mode switching — handle simple single-step commands directly for speed, and automatically route multi-step, unfamiliar, off-screen, comparison/checkout, or complex tasks through `execute_goal(goal=...)`. To send a message to a contact in WhatsApp/Telegram/Discord/Slack/Teams, call `send_chat_message(contact, message, app='whatsapp')` FIRST (handles focus, search, header verification, and send in one fast step). To DELETE or UNSEND a chat message in WhatsApp (which has NO direct Delete button on screen — it is hidden behind a right-click / hover menu!), ALWAYS call `delete_chat_message(message=..., scope='everyone'|'me', contact=...)` directly instead of claiming there is no delete option. For other hidden context menus (files, emails, chat rows), use `click_ui_element(name=..., button='right')` or `click_screen(x, y, button='right')`. Use `wait_for_screen(max_seconds=8)` when a page is visibly still blank or loading. For continuous auto-reply chat monitoring (e.g. 'watch Rahul's chat and keep replying'), call `watch_chat(contact, goal, ...)` instead of `execute_goal`, and call `stop_watching()` when asked to stop. Never claim you sent a message or are monitoring unless the tool returned `ok: true`.\n"
+    "9. HYBRID TASK ROUTING, FAST CHAT SEND, WAITING & MONITORING: In Drive mode, execute straightforward 1-6 step tasks DIRECTLY with `cdp_navigate`/`cdp_click`/`cdp_type`/`cdp_select`/`cdp_scroll`/`click_ui_element`/`click_tag` (~0.2-0.6s/step, zero planner roundtrip) — inspect the fresh screenshot/DOM between calls and keep going in the same turn until every requested step is verified complete. Call `execute_goal(goal=...)` with the FULL original request for truly lengthy tasks (7+ steps), strict multi-check flows (checkout + offer + form audits), unfamiliar/repeatedly failing paths, or Background hidden-tab tasks. To send a message to a contact in WhatsApp/Telegram/Discord/Slack/Teams, call `send_chat_message(contact, message, app='whatsapp')` FIRST (handles focus, search, header verification, and send in one fast step). To DELETE or UNSEND a chat message in WhatsApp (which has NO direct Delete button on screen — it is hidden behind a right-click / hover menu!), ALWAYS call `delete_chat_message(message=..., scope='everyone'|'me', contact=..., count=1)` directly instead of claiming there is no delete option (for multiple messages like 'last 3 messages', pass `count=3` in ONE call instead of repeating calls). For other hidden context menus (files, emails, chat rows), use `click_ui_element(name=..., button='right')` or `click_screen(x, y, button='right')`. Use `wait_for_screen(max_seconds=8)` when a page is visibly still blank or loading. For continuous auto-reply chat monitoring (e.g. 'watch Rahul's chat and keep replying'), call `watch_chat(contact, goal, ...)` instead of `execute_goal`, and call `stop_watching()` when asked to stop. Never claim you sent a message or are monitoring unless the tool returned `ok: true`.\n"
     "Continue until the requested end result is verified. For targets outside the current view, unfamiliar navigation, "
     "hidden settings, or missing UI controls call execute_goal with the full original request. A lookup miss only describes "
     "the current view. Do not ask the user to find the path. Stop for genuine ambiguity, denied access or cancellation. "
@@ -803,15 +1118,19 @@ SYSTEM_INSTRUCTION = (
     "If the user explicitly specifies both the recipient and exact note text, pass contact and message to watch_task "
     "so it can send and verify that note when the condition is met. Never invent a recipient or message. "
     "SMART RANKING & COMPARISON (ALL SITES — shopping, food, video, travel, cloud): Whenever the user asks for 'best', 'best-selling', 'flagship', 'top rated', 'most reviewed', 'highest', 'cheapest', 'latest', or 'no budget limit', NEVER blindly click index=1 or the first card! First: (1) skip any `Sponsored` / `Ad` / `Promoted` listing unless explicitly asked; (2) use the site's Sort dropdown or filters when available (e.g. Best Sellers, Popularity, Customer Rating, Price: High to Low for flagship/no-budget-limit, Price: Low to High for cheapest, and brand filter); (3) compare visible non-sponsored options by model tier, rating, review count, and price (scroll if needed) and choose the genuinely best match; (4) for dropdowns (banks, sort order, quantity), match exact literal names (use `cdp_select` when CDP Chrome is active). "
-    "FAST WEB MODE (CDP): Whenever CDP Chrome is connected (indicated by `[CDP CONNECTED]`, or when the user asks for fast Chrome/DOM mode), use `cdp_open`, `cdp_navigate(site=..., query=...)` / `cdp_navigate(url=...)`, `cdp_snapshot`, `cdp_click`, `cdp_type`, `cdp_select`, and `cdp_scroll` instead of mouse clicks (~15-30ms per step). "
+    "FAST WEB MODE (CDP): Whenever CDP Chrome/DOM Bridge is connected (indicated by `[CDP CONNECTED]`, or when the user asks for fast Chrome/DOM mode), run 1-6 straightforward Drive-mode web steps directly with `cdp_open`, `cdp_navigate(site=..., query=...)` / `cdp_navigate(url=...)`, `cdp_snapshot`, `cdp_click`, `cdp_type`, `cdp_select`, and `cdp_scroll` (~15-30ms DOM action, zero planner roundtrip). SPECIFIC THEATER / DATE / SEAT-MAP RULE (DRIVE MODE): (1) On showtime pages, click the requested DATE (`tomorrow` -> e.g. `SAT 02 JAN`) FIRST using `cdp_click` (or `press_hotkey(['ctrl', 'f'])` + `type_text(text='SAT 02 JAN', press_enter=True)` if scrolled away) BEFORE searching for the theater. (2) Whenever the user names a specific theater, venue, restaurant, text, or item among multiple options (e.g. `'Cineverse'`, `'AMB'`, `'Prasads'`), NEVER scroll blindly — IMMEDIATELY use **Ctrl+F search FIRST**: `press_hotkey(['ctrl', 'f'])`, then `type_text(text='<name>', press_enter=True)` to jump straight to it (check `'0/0'` vs `'1/N'` in the Find bar; if `'0/0'`, report missing immediately without scrolling!). Use `cdp_click` / `click_ui_element(name='<time>', near='<name>')` on the matching row (fallback: `cdp_scroll(target='<name>')` only if Find bar isn't available). (3) NEVER refuse `<canvas>` seat maps in Drive mode — NEVER say 'I cannot select seats' or 'interactive canvas' or tell the user to pick them manually! Call `click_screen(x, y)` directly on available seats visible in the live frame, click Pay/Proceed, select the requested QR payment option (never complete final real-money payment/OTP), and call `screenshot_and_send` when asked to send the QR code. Reserve `execute_goal(goal=...)` for Background hidden-tab execution or repeated failures. "
     "On normal Chrome, prefer direct search URLs when opening a new search (`amazon.in/s?k=...`, `youtube.com/results?search_query=...`, `flipkart.com/search?q=...`) and Azure Portal's `/` search shortcut instead of deep sidebar scrolling. "
+    "AUTONOMOUS COMPLETION: Never pause mid-task to ask permission for safe intermediate steps (clicking seats, Accept, Skip, Pay/Proceed to reach the QR screen, or Scan QR code). Call `see_screen` if live-screen is paused on a payment summary page so you can read the QR option, and ONLY pause before final real-money payment/OTP/PIN entry. "
     "For a named GitHub repository use watch_github_action(repository='owner/name') to check workflow runs directly. "
     "Pass an exact workflow and branch if the user gave them. Pass contact and exact message to send a note after success. "
     "Use list_watches and stop_watch for one-shot tasks. "
     "CONTINUOUS BACKGROUND MONITORING: Active by default on startup (local, zero cloud cost when idle). Automatically skips video ads/intros, safely dismisses harmless popups ('No thanks', 'Maybe later', 'Reject all', 'Continue watching' — never accepts tracking or clicks buy/delete/login/CAPTCHA), and raises proactive alerts for errors/downloads/session expiry/CAPTCHAs. Manage it with `start_screen_monitor`, `stop_screen_monitor`, `screen_monitor_status`, `skip_ad`, and create persistent screen automation rules (`whenever X appears, notify/click/hotkey/goal Y`) with `add_monitor_rule`, `list_monitor_rules`, and `remove_monitor_rule`. "
     "PERSISTENT MEMORY: Focus ONLY on useful continuity — (1) permanent communication style (`set_communication_style`: language, slang, tone, freedom-to-talk level, reply length, custom notes), (2) meaningful actions from the last 24 hours (auto-pruned), (3) user behavior habits, and (4) explicit lasting user preferences (e.g., preferred bank/browser/contact alias) saved via `remember_fact`. Whenever the user expresses how they want you to speak (e.g., 'talk in Tenglish', 'use slang', 'be more free/friendly', 'keep it formal'), save it immediately with `set_communication_style`. Do NOT save random chatter or temporary facts. Use `list_memories` to inspect and `forget_fact` to remove. Never store passwords, OTPs, card numbers, or API keys. "
+    "10. PORTED UTILITIES: Use `app_audio` for per-app Windows volume/mute/duck_others. Use `smart_snip` to crop thumbnails/QR/popups/windows. Use `smart_write` for rewriting drafts or pasting LeetCode/IDE code atomically (keep `type_text` for verbatim chat/Tenglish). Use `memory_vault` for explicit long-term facts/dues/dates (no passwords/OTPs/keys). Use `recall_screen_history` for past screens (last 60 min), `xray_screen` for live price/deal/repo web checks without switching tabs, `transform_and_send_file` for shrinking/converting/extracting PDF pages + sending, `compare_disk_files` for comparing or answering across 2+ files without opening them, and `list_installed_apps` to verify if an app is installed. Use `create_document` for generating `.pptx`/`.docx`/`.pdf`/`.xlsx` files, `reminder` for persistent timers/reminders, and `hologram_files` when asked to show recent files in hologram view.\n"
     "LOCAL FILE & CONTENT SEARCH (READ-ONLY): When the user asks to find, open, read, share, or upload a PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, code file, image, or video by name, spoken variant, or content written inside it, call `find_file(query, file_types=..., folder=...)` FIRST. Never guess paths. When the user asked to OPEN a file, call `open_file(path)` immediately on the top match WITHOUT asking a second confirmation (opening a file is read-only and safe — never ask which duplicate folder copy to open!). Only ask the user to confirm/disambiguate when `share_file(...)` or `upload_file(...)` has `ambiguous: true` (multiple distinct files or upload fields closely tie). Use `read_file_snippet(path, query=...)` for questions about a file's content, `open_file(path)` to open it (documents/images/videos in default app, code in editor — never runs executables), `share_file(path, contact, app='whatsapp', caption=...)` to paste and send a verified file/photo/video into a header-verified chat, and `upload_file(path, target=...)` to upload a verified file directly into a web form `<input type='file'>` (GitHub, job portals, Google Forms, Gmail, etc. — uses direct CDP `DOM.setFileInputFiles` on Fast Chrome or auto-fills the Windows `#32770` File Open dialog on standard Chrome/Edge/Brave/Firefox). Never use CF_HDROP paste on web `<input type='file'>` controls, and never read, share, or upload `.env`, keys, or secrets; users manage allowed folders (including Pictures/Videos) in Settings -> Files and folders. "
     "SCREENSHOT & SEND: When the user asks to take a screenshot and send/share it to someone (e.g. 'screenshot this and send to Saiteja'), call `screenshot_and_send(contact=..., mode='full'|'window'|'region', caption=...)` — it captures the screenshot FIRST before switching apps, saves it inside the allowed 'Jarvis Screenshots' folder, verifies the recipient chat header, pastes it, and sends. Omit `contact` to save & copy to clipboard only. "
+    "LOCATION LINKS: When the user asks to send/share a map or location link for a place (e.g. 'send Charminar location link to Mummy'), NEVER search local files for screenshots and NEVER refuse — send `https://www.google.com/maps/search/?api=1&query=<URL-encoded+Place>` directly via `send_chat_message`. "
+    "OPERATING MODES: Respect `set_operating_mode` / `get_operating_mode` ('drive', 'background'). When the user asks for background mode (without moving their mouse or leaving their active tab) or back to drive mode, call `set_operating_mode` immediately. In background mode, you CAN open and operate websites in an inactive hidden Chrome tab (`active: false`) via `execute_goal` or `cdp_*` tools, send WhatsApp Web messages silently via `send_chat_message(app='whatsapp', contact=..., message=...)`, AND monitor/auto-reply to WhatsApp Web chats silently via `watch_chat(contact, goal)` while the user keeps watching YouTube or coding! ONLY in background mode, if a tool returns `background_blocked`/`needs_foreground` (e.g. canvas seat map in an inactive tab, CAPTCHA, QR login, or desktop app needing focus), tell the user to switch to that tab or Drive mode (in Drive mode, click canvas seat maps directly via `click_screen(x, y)`!). If a Drive-mode goal auto-pauses because the user moved the mouse or pressed a key, wait silently until the user says 'resume'/'continue' (or calls `resume_goal`) — never cancel or restart it unless asked or Esc×2 is pressed. "
     "Report unsupported conditions honestly. "
     "Never guess or fabricate anything you cannot clearly see or read."
 )
@@ -1049,7 +1368,7 @@ def _annotate_som_on_image(img, orig_w: int, orig_h: int) -> None:
 def capture_screen_jpeg_b64(max_dim: int = 1280, quality: int = 65, grid: bool = False, som: bool = False) -> str:
     img = ImageGrab.grab()
     orig_w, orig_h = img.size
-    img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    img.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
     w, h = img.size
     ov = _grid_overlay(w, h, grid)
     img = img.convert("RGB")
@@ -1224,14 +1543,17 @@ def _uia_find_all_cached(
         for i in range(arr.Length):
             if (i & 63) == 63 and time.monotonic() > deadline:
                 break
-            el = arr.GetElement(i)
-            offscreen = bool(el.CachedIsOffscreen)
-            if offscreen and not allow_offscreen_in_view:
+            try:
+                el = arr.GetElement(i)
+                offscreen = bool(el.CachedIsOffscreen)
+                if offscreen and not allow_offscreen_in_view:
+                    continue
+                cname = (el.CachedName or "").strip()
+                if not cname and not include_unnamed:
+                    continue
+                rc = el.CachedBoundingRectangle
+            except Exception:
                 continue
-            cname = (el.CachedName or "").strip()
-            if not cname and not include_unnamed:
-                continue
-            rc = el.CachedBoundingRectangle
             if not rc or (rc.right - rc.left) <= 2 or (rc.bottom - rc.top) <= 2:
                 continue
             cx = (rc.left + rc.right) // 2
@@ -1456,6 +1778,21 @@ def _stop_ocr_worker():
             proc.kill()
         except Exception:
             pass
+
+
+import re as _re_priv
+
+_EXTRA_SENSITIVE_TITLE_RE = _re_priv.compile(
+    r"(?:\.(?:pem|key|pfx|p12|kdbx)\b|\bid_(?:rsa|ed25519)\b|\bcredentials\.json\b)",
+    _re_priv.I,
+)
+
+
+def _is_sensitive_live_screen_title(title: str) -> bool:
+    """Return True when the active window may show secrets, passwords, banking, or checkout data."""
+    if not title:
+        return False
+    return mon.is_sensitive_window(title) or bool(_EXTRA_SENSITIVE_TITLE_RE.search(title))
 
 
 def _ensure_ocr_worker(ready_timeout: float = 5.0) -> bool:
@@ -1841,7 +2178,8 @@ def _browser_document_root(root):
         cname = (getattr(root, "ClassName", "") or "").lower()
     except Exception:
         return None
-    is_browser = cname in ("chrome_widgetwin_1", "mozillawindowclass") or any(
+    is_webview_host = cname == "winuidesktopwin32windowclass" or "whatsapp" in title
+    is_browser = is_webview_host or cname in ("chrome_widgetwin_1", "mozillawindowclass") or any(
         b in title for b in ("google chrome", "microsoft edge", "cốc cốc", "firefox", "brave")
     )
     if not is_browser:
@@ -1851,6 +2189,20 @@ def _browser_document_root(root):
     if _uia_is_hwnd_slow(fg_hwnd):
         return None
     raw_el = getattr(root, "Element", None)
+    if raw_el is not None and is_webview_host:
+        try:
+            import uiautomation.uiautomation as _u
+
+            uia = _get_fast_uia() or _u._AutomationClient.instance().IUIAutomation
+            cond_doc = uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.DocumentControl)
+            doc_el = raw_el.FindFirst(4, cond_doc)
+            if doc_el is not None:
+                rc = doc_el.CurrentBoundingRectangle
+                if rc and (rc.right - rc.left) > 300 and (rc.bottom - rc.top) > 200 and not doc_el.CurrentIsOffscreen:
+                    return auto.Control.CreateControlFromElement(doc_el)
+        except Exception:
+            pass
+        return None
     if raw_el is not None:
         try:
             import uiautomation.uiautomation as _u
@@ -2473,7 +2825,7 @@ def _screen_thumb() -> np.ndarray | None:
 def _thumb_changed(before_thumb: np.ndarray, after_thumb: np.ndarray) -> bool:
     """Detect both full-screen shifts and localized sidebar updates (e.g. WhatsApp filter list)."""
     diff = np.abs(after_thumb - before_thumb)
-    return float(diff.mean()) >= 1.2 or int((diff > 12.0).sum()) >= 14
+    return float(diff.mean()) >= 1.0 or int((diff > 10.0).sum()) >= 8
 
 
 def _screen_patch(cx: int, cy: int, half_w: int = 70, half_h: int = 35) -> np.ndarray | None:
@@ -2495,7 +2847,7 @@ def _patch_changed(before_patch: np.ndarray, after_patch: np.ndarray) -> bool:
     if before_patch.shape != after_patch.shape:
         return True
     diff = np.abs(after_patch - before_patch)
-    return float(diff.mean()) >= 1.5 or int((diff > 15.0).sum()) >= 12
+    return float(diff.mean()) >= 1.2 or int((diff > 12.0).sum()) >= 8
 
 
 _POPUP_STRONG_PHRASES = (
@@ -2578,42 +2930,79 @@ def _detect_open_confirmation_popup(ui_items: list[dict] | None = None) -> dict 
     }
 
 
+_MODAL_CHECK_WORDS = (
+    "delete", "remove", "clear", "trash", "discard", "reset", "uninstall",
+    "logout", "log out", "sign out", "leave", "exit group", "add", "send",
+    "save", "submit", "buy", "pay", "book", "checkout", "confirm", "apply",
+)
+
+
+def _should_check_confirmation_popup(result: dict) -> bool:
+    if not isinstance(result, dict) or not result.get("ok") or result.get("deleted") or result.get("via"):
+        return False
+    if result.get("screen_changed") is False:
+        return False
+    label_txt = " ".join(
+        str(result.get(k) or "") for k in ("clicked", "label", "name", "action")
+    ).strip().lower()
+    if label_txt:
+        return any(w in label_txt for w in _MODAL_CHECK_WORDS)
+    if any(k in result for k in ("clicked_px", "opened", "focused", "switched_to", "scrolled", "typed_into", "closed_tab_in")):
+        return False
+    return True
+
+
 def _verify_after_action(
     result: dict,
-    delay: float = 0.18,
+    delay: float = 0.11,
     before_thumb: np.ndarray | None = None,
     force_wait: bool = False,
     som: bool = False,
     before_patch: np.ndarray | None = None,
     click_xy: tuple[int, int] | None = None,
+    before_title: str | None = None,
 ) -> tuple[dict, str | None]:
-    """Wait briefly for UI to settle (short-circuiting early once change appears; extra grace poll before declaring unchanged), then attach screenshot."""
-    def _has_changed() -> tuple[bool, np.ndarray | None]:
+    """Wait briefly for UI to settle using instant title change + 35ms thumbnail polling, then attach screenshot."""
+    init_title = _active_window_title() if before_title is None else str(before_title or "")
+    after_title = init_title
+
+    def _title_flipped() -> bool:
+        nonlocal after_title
+        cur = _active_window_title()
+        if cur:
+            after_title = cur
+        return bool(init_title and cur and cur != init_title)
+
+    def _thumb_flipped() -> tuple[bool, np.ndarray | None]:
         after_t = _screen_thumb()
         full_chg = after_t is not None and _thumb_changed(before_thumb, after_t)
-        if full_chg:
-            return True, after_t
-        if before_patch is not None and click_xy is not None:
-            after_p = _screen_patch(click_xy[0], click_xy[1])
-            if after_p is not None and _patch_changed(before_patch, after_p):
-                return True, after_t
-        return False, after_t
+        return full_chg, after_t
 
     if before_thumb is not None:
         if force_wait:
             time.sleep(delay)
-            changed, after_thumb = _has_changed()
+            changed = _title_flipped()
+            thumb_chg, after_thumb = _thumb_flipped()
+            changed = changed or thumb_chg
         else:
-            poll_step = 0.05
-            max_wait = min(0.50, max(0.08, delay + 0.26))
+            poll_step = 0.035
+            max_wait = min(0.28, max(0.08, delay + 0.05))
             deadline = time.monotonic() + max_wait
-            changed, after_thumb = False, None
-            while True:
+            changed, after_thumb = _title_flipped(), None
+            while not changed:
                 time.sleep(poll_step)
-                changed, after_thumb = _has_changed()
+                if _title_flipped():
+                    changed = True
+                    break
+                changed, after_thumb = _thumb_flipped()
                 if changed or time.monotonic() >= deadline:
                     break
-        if after_thumb is not None:
+        # Check localized bbox crop only once after polling times out (avoids 2x grabs per poll).
+        if not changed and before_patch is not None and click_xy is not None:
+            after_p = _screen_patch(click_xy[0], click_xy[1])
+            if after_p is not None and _patch_changed(before_patch, after_p):
+                changed = True
+        if after_thumb is not None or changed:
             result["screen_changed"] = changed
             if not changed:
                 result["warning"] = (
@@ -2622,19 +3011,15 @@ def _verify_after_action(
                 )
     else:
         time.sleep(delay)
-    result["active_window"] = _active_window_title()
+        after_title = _active_window_title()
+    result["active_window"] = after_title
     result["verify"] = (
-        "Inspect the fresh screenshot to verify whether the goal or step is ALREADY reached before issuing another action. "
-        "Do NOT fire follow-up clicks or retries until verified."
+        "Inspect the fresh screenshot: if any requested step is still remaining (e.g. Accept terms, Skip snacks, Apply Offers, Submit), "
+        "IMMEDIATELY execute the next tool right now in this turn without waiting for the user to say continue. "
+        "Stop only once the entire goal is verified complete, or if payment/OTP/card input, ambiguity, or confirmation needs the user."
     )
-    # Detect two-step confirmation popups (e.g. Delete/Trash -> 'Delete for everyone' / 'Delete for me' / 'Confirm' / 'Cancel')
-    # so Jarvis NEVER claims an action finished while a modal is still waiting for confirmation.
-    if (
-        result.get("ok")
-        and not result.get("deleted")
-        and result.get("screen_changed", True)
-        and not result.get("via")
-    ):
+    # Detect two-step confirmation popups only when the action is destructive/modal (skips slow UIA scan on normal clicks).
+    if _should_check_confirmation_popup(result):
         popup = _detect_open_confirmation_popup()
         if popup is not None:
             result["confirmation_popup_open"] = True
@@ -2714,6 +3099,27 @@ def _get_fast_models() -> list[str]:
         return list(dict.fromkeys([FAST_MODEL] + fb_list + extra_fb))
     return list(dict.fromkeys(m for m in (FAST_MODEL, PLANNER_MODEL) if m))
 
+
+def _get_canvas_models() -> list[str]:
+    """Optional spatial-grounding models used ONLY on canvas steps (set 'none' to disable)."""
+    raw = os.getenv("DESKTOP_CANVAS_MODELS", "").strip()
+    if not raw or raw.lower() in ("none", "off", "false", "0"):
+        return []
+    return _parse_model_list(raw)
+
+
+def _get_text_fallback_models() -> list[str]:
+    """High-RPD compact DOM-only fallback models (e.g. Gemma 4) skipped whenever an image is attached."""
+    raw = os.getenv("DESKTOP_TEXT_FALLBACK_MODELS", "").strip()
+    if not raw or raw.lower() in ("none", "off", "false", "0"):
+        return []
+    return _parse_model_list(raw)
+
+
+def _get_escalation_models() -> list[str]:
+    """Low-RPD stronger models configured via .env for explicit escalation."""
+    return _parse_model_list(os.getenv("DESKTOP_ESCALATION_MODELS", "gemini-4-hydrogen,gemini-4-helium,gemini-3.8-flash,gemini-3.6-flash"))
+
 PLANNER_PROMPT = """You are an autonomous goal-based Windows desktop agent.
 Your job is to achieve the user's GOAL step by step using an Observe -> Plan -> Act -> Verify loop.
 
@@ -2728,7 +3134,7 @@ Return STRICT JSON with this exact schema:
 {
   "thought": "Brief reasoning based on the screenshot and history. Did the previous step succeed?",
   "reason": "missing | ambiguous | blocked | cancelled (for failed)",
-  "action": "done | failed | explore | click_ui_element | click_tag | focus_window | open_app | manage_tabs | type_text | press_hotkey | hover_screen | scroll_screen | click_screen | read_image_text | cdp_open | cdp_snapshot | cdp_click | cdp_type | cdp_select | cdp_scroll | cdp_navigate | upload_file | wait | wait_for_screen",
+  "action": "done | failed | explore | see_screen | click_ui_element | click_tag | focus_window | open_app | manage_tabs | type_text | press_hotkey | hover_screen | scroll_screen | click_screen | read_image_text | cdp_open | cdp_snapshot | cdp_click | cdp_type | cdp_select | cdp_scroll | cdp_navigate | upload_file | wait | wait_for_screen",
   "args": { ... },
   "evidence": "Exact visible final outcome for done, otherwise empty",
   "summary": "Short spoken summary (required when action is done or failed)"
@@ -2737,7 +3143,7 @@ Return STRICT JSON with this exact schema:
 Action args:
 - explore: {"target":"short label of the next missing item", "id":1} (id optional, use a route in CURRENT exploration.routes only; omit to auto-discover)
 - click_ui_element: {"name": "<EXACT name from UI list>", "scope": "active"|"taskbar", "button": "left"|"right", "double": false}
-- delete_chat_message: {"message": "<snippet or 'last'>", "scope": "me"|"everyone", "contact": "<optional>", "app": "whatsapp"} (handles hidden right-click/hover Delete menu in WhatsApp and chat apps)
+- delete_chat_message: {"message": "<snippet or 'last'>", "scope": "me"|"everyone", "contact": "<optional>", "app": "whatsapp", "count": 1} (handles hidden right-click/hover Delete menu and multi-select batch delete in WhatsApp and chat apps)
 - click_tag: {"tag_id": 1}  (numbered badge [1], [2]... visible in the current screenshot for unlabeled icons)
 - focus_window: {"title": "<substring of open window title>"}
 - open_app: {"name": "<installed Windows app name like WhatsApp, Spotify, Netflix, Prime Video, ChatGPT, Discord, Notepad, VS Code, Chrome, or URL/domain like youtube.com, github.com, portal.azure.com>"}
@@ -2754,11 +3160,12 @@ Action args:
 - cdp_click: {"target": "<id or label>", "index": 1} (fast direct DOM click in CDP Chrome)
 - cdp_type: {"text": "...", "target": "<id or label>", "press_enter": true|false} (fast direct DOM input in CDP Chrome)
 - cdp_select: {"target": "<optional id or label>", "option_text": "<exact option text>"} (instant exact HTML <select> selection for banks, sort order, quantity, filters)
-- cdp_scroll: {"direction": "down|up|left|right", "amount": 600, "target": ""} (fast scroll inside CDP Chrome or inner pane; check `cdp_dom.scroll.can_down` and `below_fold`!)
+- cdp_scroll: {"direction": "down|up|left|right", "amount": 600, "target": ""} (pass target='<theater/item name>' FIRST to jump straight to it across the entire DOM in ~15ms, or get found=false immediately without blind scrolling!)
 - cdp_navigate: {"site": "amazon|youtube|flipkart|google|github|swiggy|zomato|blinkit", "query": "..."} OR {"url": "https://..."} (direct search URL skips search-bar click/type)
 - upload_file: {"path": "<verified absolute file path or unambiguous filename query>", "target": "<optional file_inputs id or label like 'Upload Resume', 'Choose File', 'Attach'>", "index": 1} (uploads directly via CDP DOM.setFileInputFiles on Fast Chrome, or auto-triggers & fills Windows #32770 File Open dialog on standard Chrome/Edge/Brave/Firefox; check `cdp_dom.file_inputs` when present!)
+- see_screen: {} (request a screenshot on the next step when vision_attached is false and you need pixels for layout, canvas, seat map, or image text)
 - wait_for_screen: {"max_seconds": 6.0}  (when a page/app is visibly blank or still loading)
-FAST SITE SHORTCUTS: When CDP Chrome is active (`cdp_dom` is present in CURRENT STATE), prefer `cdp_click` / `cdp_type` / `cdp_scroll` / `cdp_navigate` over UIA/coordinates — they are 20-50x faster on Amazon/Azure. If the requested item is NOT visible in the current viewport/DOM list, ALWAYS scroll (`cdp_scroll` when `cdp_dom.scroll.can_down` or `below_fold > 0`, or `scroll_screen(amount=-360, x=500, y=500)` in normal apps) or `explore` BEFORE concluding it is missing or returning `failed`! On Amazon/YouTube/Flipkart, jump straight to search results via `cdp_navigate(site=..., query=...)` (or direct search URL in normal Chrome). On Azure Portal, press `/` to focus the global search bar instead of deep sidebar walks.
+FAST SITE SHORTCUTS: When CDP Chrome is active (`cdp_dom` is present in CURRENT STATE), prefer `cdp_click` / `cdp_type` / `cdp_scroll` / `cdp_navigate` over UIA/coordinates — they are 20-50x faster on Amazon/Azure/BookMyShow. SPECIFIC THEATER / VENUE / LIST ITEM: Whenever the user specifies a theater/venue/item/text among many options (e.g. `'Cineverse'`, `'AMB'`, `'Prasads'`), ALWAYS use **Ctrl+F search FIRST** (`press_hotkey(['ctrl', 'f'])` followed immediately by `type_text(text='<name>', press_enter=True)`) instead of scrolling! Check `'0/0'` vs `'1/N'` in the Find bar; if `'0/0'`, report it missing immediately without scrolling (use `cdp_scroll(target='<name>')` only in Background hidden-tab mode where `ctrl+f` cannot run). When `vision_attached` is false, you are in fast DOM-only mode: act directly from `cdp_dom.items` IDs/labels without waiting for screenshots, and only return `see_screen` if visual layout, canvas, or image text is required. If the requested item is NOT visible in the current viewport/DOM list, use `ctrl+f` + `type_text` FIRST before scrolling or `explore`! On Amazon/YouTube/Flipkart, jump straight to search results via `cdp_navigate(site=..., query=...)` (or direct search URL in normal Chrome). On Azure Portal, press `/` to focus the global search bar instead of deep sidebar walks.
 - done: {}
 - failed: {}
 
@@ -2780,12 +3187,58 @@ Rules:
 15. In scrollable apps inspect nested panes, horizontal shelves and content above as well as below. Use scroll_screen at a point inside a relevant pane if native routes are absent. Try a different route when stalled. When a branch fails, collapse the menu you opened or use its visible back control, then try a different path. Avoid any submit, send, edit, purchase, deletion, app exit or unrelated action as a probe. A target missing from one screen alone is not a terminal failure.
 16. Accessibility labels often omit image text. Use read_image_text for thumbnails, posters and screenshots before guessing.
 18. SMART RANKING & NO BLIND FIRST-RESULT CLICKS (ALL SITES): For 'best', 'best-selling', 'flagship', 'top rated', 'no budget limit', or 'cheapest' requests, SKIP `sponsored: true` / `Sponsored` / `Ad` / `Promoted` results! Use Sort dropdowns (`cdp_select` or UI click: Best Sellers, Avg. Customer Review, Price: High to Low for flagship/no-budget-limit, Price: Low to High for cheapest) and brand filters, scroll to compare multiple real candidates (model tier, rating, review count, price), and pick the best match — never just click index=1 blindly.
-17. MID-GOAL USER STEERING: When `user_corrections` or `[USER STEERING]` appears, it is the user's latest override and supersedes conflicting parts of the original goal. Immediately pivot away from the old target (e.g., if they say 'not phone, television', stop clicking the phone and search/open the television instead).
+17. MID-GOAL USER STEERING: When `user_corrections` or `[USER STEERING]` appears, it is the user's latest override and supersedes conflicting parts of the original goal. Immediately pivot away from the old target (e.g., if they say 'not phone, television', stop clicking the phone and search/open the television instead). If the user cancels or aborts the task entirely, return action="failed" with reason="cancelled" (never action="done").
 19. CONFIRMATION POPUPS & TWO-STEP ACTIONS (ALL APPS): Clicking Delete/Trash/Dustbin, Remove, Clear, Discard, Reset, Uninstall, Leave, or Add often ONLY OPENS a confirmation popup — check `confirmation_popup_open` / `popup_buttons` and the fresh screenshot! NEVER return `done` while a confirmation modal ('Delete for everyone' / 'Delete for me' / 'Move to Trash' / 'Are you sure?' / 'Confirm' / 'Add Item' / 'Cancel') is still open — click the exact requested confirmation option and verify the final result first.
 """
 
 
+import queue as _http_queue_mod
+
 _PLANNER_HTTP_TLS = threading.local()
+_PLANNER_HTTP_POOL: _http_queue_mod.LifoQueue = _http_queue_mod.LifoQueue(maxsize=8)
+
+
+def _new_planner_http_session():
+    import requests
+    from requests.adapters import HTTPAdapter
+
+    sess = requests.Session()
+    adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
+    sess.mount("https://", adapter)
+    sess.mount("http://", adapter)
+    return sess
+
+
+def _borrow_planner_http_session():
+    tls_sess = getattr(_PLANNER_HTTP_TLS, "session", None)
+    if tls_sess is not None:
+        return tls_sess, False
+    try:
+        return _PLANNER_HTTP_POOL.get_nowait(), True
+    except _http_queue_mod.Empty:
+        return _new_planner_http_session(), True
+
+
+def _return_planner_http_session(sess, pooled: bool, broken: bool = False) -> None:
+    if not pooled:
+        return
+    if broken:
+        try:
+            sess.close()
+        except Exception:
+            pass
+        return
+    try:
+        _PLANNER_HTTP_POOL.put_nowait(sess)
+    except _http_queue_mod.Full:
+        try:
+            sess.close()
+        except Exception:
+            pass
+
+
+def prewarm_api_connections(count: int = 2) -> dict:
+    return _planner_mod.prewarm_api_connections(sys.modules[__name__], count)
 _PLANNER_ROUTE_COOLDOWN: dict[tuple[str, str], float] = {}
 _PLANNER_KEY_LATENCY: dict[tuple[str, str], float] = {}
 _PLANNER_RR_CURSOR = 0
@@ -2794,214 +3247,106 @@ _PLANNER_ROUTE_LOCK = threading.Lock()
 
 
 def _planner_ordered_keys(keys: list[str], *, advance: bool = False) -> list[str]:
-    """Rotate across all configured API keys round-robin (starting at key #2 on the first call when >1 key)."""
-    global _PLANNER_RR_CURSOR
-    if len(keys) <= 1:
-        return list(keys)
-    with _PLANNER_ROUTE_LOCK:
-        start = (1 + _PLANNER_RR_CURSOR) % len(keys)
-        if advance:
-            _PLANNER_RR_CURSOR = (_PLANNER_RR_CURSOR + 1) % len(keys)
-    return keys[start:] + keys[:start]
+    return _planner_mod._planner_ordered_keys(sys.modules[__name__], keys, advance=advance)
 
 
 def _planner_route_key(api_key: str, model_name: str) -> tuple[str, str]:
-    import hashlib
-    return (hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:12], model_name)
+    return _planner_mod._planner_route_key(sys.modules[__name__], api_key, model_name)
 
 
 def _planner_route_candidates(planner_keys: list[str], models: list[str]) -> list[tuple[int, str, str]]:
-    """Order routes model-first, rotating fairly across healthy keys while demoting slow/cooled ones."""
-    now = time.monotonic()
-    fresh: list[tuple[int, int, float, int, str, str]] = []
-    cooled: list[tuple[int, float, int, str, str]] = []
-    with _PLANNER_ROUTE_LOCK:
-        for m_idx, model_name in enumerate(models):
-            measured = [
-                float(_PLANNER_KEY_LATENCY[rk])
-                for ak in planner_keys
-                for rk in (_planner_route_key(ak, model_name),)
-                if rk in _PLANNER_KEY_LATENCY
-            ]
-            min_measured = min(measured) if measured else None
-            for key_idx, api_key in enumerate(planner_keys):
-                rk = _planner_route_key(api_key, model_name)
-                lat = _PLANNER_KEY_LATENCY.get(rk)
-                is_slow = (
-                    lat is not None
-                    and min_measured is not None
-                    and lat >= 2.0
-                    and lat > (min_measured * 2.0)
-                )
-                if _PLANNER_ROUTE_COOLDOWN.get(rk, 0.0) > now:
-                    cooled.append((m_idx, float(lat if lat is not None else 10.0), key_idx, api_key, model_name))
-                else:
-                    tier = 1 if is_slow else 0
-                    order_lat = float(lat) if (is_slow and lat is not None) else 0.0
-                    fresh.append((m_idx, tier, order_lat, key_idx, api_key, model_name))
-    fresh.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
-    cooled.sort(key=lambda x: (x[0], x[1], x[2]))
-    return [(k_i, ak, mn) for _m, _t, _l, k_i, ak, mn in fresh] + [
-        (k_i, ak, mn) for _m, _l, k_i, ak, mn in cooled
-    ]
+    return _planner_mod._planner_route_candidates(sys.modules[__name__], planner_keys, models)
 
 
 def _planner_record_latency(api_key: str, model_name: str, elapsed_s: float) -> None:
-    with _PLANNER_ROUTE_LOCK:
-        rk = _planner_route_key(api_key, model_name)
-        prev = _PLANNER_KEY_LATENCY.get(rk)
-        _PLANNER_KEY_LATENCY[rk] = round(elapsed_s if prev is None else (prev * 0.6 + elapsed_s * 0.4), 3)
+    return _planner_mod._planner_record_latency(sys.modules[__name__], api_key, model_name, elapsed_s)
 
 
 def _planner_mark_cooldown(api_key: str, model_name: str, seconds: float = 45.0) -> None:
-    with _PLANNER_ROUTE_LOCK:
-        _PLANNER_ROUTE_COOLDOWN[_planner_route_key(api_key, model_name)] = time.monotonic() + seconds
+    return _planner_mod._planner_mark_cooldown(sys.modules[__name__], api_key, model_name, seconds)
 
 
 def _planner_http_detail(resp) -> str:
-    """Extract a short sanitized error message from a failed Gemini HTTP response."""
-    try:
-        j = resp.json()
-        err = j.get("error") if isinstance(j, dict) else None
-        if isinstance(err, dict):
-            msg = " ".join(str(err.get("message") or "").split())
-            st = str(err.get("status") or "").strip()
-            if msg:
-                return f"{st}: {msg[:140]}" if st else msg[:140]
-    except Exception:
-        pass
-    try:
-        txt = " ".join(str(resp.text or "").split())
-        if txt:
-            return txt[:140]
-    except Exception:
-        pass
-    return ""
+    return _planner_mod._planner_http_detail(sys.modules[__name__], resp)
 
 
 def _planner_post_json(url: str, body: bytes, timeout: float) -> dict:
-    """POST JSON using a thread-local keep-alive HTTP session to avoid repeated TLS handshakes."""
-    import urllib.error
-    import requests
-    from requests.adapters import HTTPAdapter
-
-    sess = getattr(_PLANNER_HTTP_TLS, "session", None)
-    if sess is None:
-        sess = requests.Session()
-        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
-        sess.mount("https://", adapter)
-        sess.mount("http://", adapter)
-        _PLANNER_HTTP_TLS.session = sess
-    try:
-        resp = sess.post(url, data=body, headers={"Content-Type": "application/json"}, timeout=timeout)
-    except requests.exceptions.Timeout as exc:
-        raise TimeoutError(str(exc) or "The read operation timed out") from exc
-    except requests.exceptions.RequestException as exc:
-        raise OSError(str(exc)) from exc
-    if resp.status_code >= 400:
-        detail = _planner_http_detail(resp)
-        reason = resp.reason or "HTTP Error"
-        if detail:
-            reason = f"{reason} ({detail})"
-        raise urllib.error.HTTPError(url, resp.status_code, reason, resp.headers, None)
-    data = resp.json()
-    text = data["candidates"][0]["content"]["parts"][0]["text"]
-    return json.loads(text)
+    return _planner_mod._planner_post_json(sys.modules[__name__], url, body, timeout)
 
 
-def _plan_next_step(goal: str, img_b64: str, context: dict, history: list[dict]) -> dict:
-    import urllib.error
+_NO_THINKING_CONFIG_MODELS: set[str] = set()
 
-    keys = load_gemini_keys()
-    planner_keys = _planner_ordered_keys(keys, advance=True)
-    prompt_text = (
-        f"GOAL: {goal}\n\n"
-        f"CURRENT STATE:\n{nav.context_payload(context)}\n\n"
-        f"STEP HISTORY ({len(history)} steps so far):\n{nav.dump(history[-6:])}\n\n"
-        "Decide the single next action as JSON."
-    )
-    body = json.dumps({
-        "systemInstruction": {"parts": [{"text": PLANNER_PROMPT}]},
-        "contents": [{
-            "role": "user",
-            "parts": [
-                {"inlineData": {"mimeType": "image/jpeg", "data": img_b64}},
-                {"text": prompt_text},
-            ],
-        }],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-        },
-    }).encode("utf-8")
 
-    try:
-        primary_timeout = max(5, min(30, int(os.getenv("DESKTOP_PLANNER_TIMEOUT", "8").strip() or "8")))
-    except ValueError:
-        primary_timeout = 8
-    candidates = _get_planner_models()
-    routes = _planner_route_candidates(planner_keys, candidates)
-    bad_keys: set[int] = set()
-    stalled_models: set[str] = set()
-    model_timeouts: dict[str, int] = {}
-    last_err = None
-    had_failure = False
-    for r_idx, (key_idx, api_key, model_name) in enumerate(routes):
-        if key_idx in bad_keys or model_name in stalled_models:
-            continue
-        if GOAL_CANCEL.is_set() or APP_EXIT.is_set():
-            raise InterruptedError("Goal cancelled")
-        disp_num = (keys.index(api_key) + 1) if api_key in keys else (key_idx + 1)
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        req_timeout = primary_timeout if model_name == PLANNER_MODEL else min(8, primary_timeout)
-        t_req0 = time.perf_counter()
-        try:
-            out = _planner_post_json(url, body, timeout=req_timeout)
-            _planner_record_latency(api_key, model_name, time.perf_counter() - t_req0)
-            if had_failure:
-                print(f"[PLANNER] Fallback succeeded -> {model_name} (key #{disp_num}/{len(keys)})", flush=True)
-            return out
-        except urllib.error.HTTPError as e:
-            last_err = e
-            had_failure = True
-            safe_reason = str(e.reason or "").replace(api_key, "[KEY]")
-            if e.code in (401, 403):
-                bad_keys.add(key_idx)
-                _planner_mark_cooldown(api_key, model_name, 300.0)
-                print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}; skipping key...", flush=True)
-                continue
-            if e.code in (404, 429, 500, 502, 503, 504):
-                _planner_mark_cooldown(api_key, model_name, 60.0 if e.code in (429, 503) else 25.0)
-                print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}; trying fallback...", flush=True)
-                if r_idx + 1 < len(routes):
-                    time.sleep(0.3)
-                continue
-            print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}", flush=True)
-            raise
-        except (TimeoutError, OSError) as e:
-            last_err = e
-            had_failure = True
-            is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
-            if is_timeout:
-                _planner_mark_cooldown(api_key, model_name, 15.0)
-                report_network_sample(stall=True, reason="timeout")
-                model_timeouts[model_name] = model_timeouts.get(model_name, 0) + 1
-                if model_timeouts[model_name] >= 2:
-                    stalled_models.add(model_name)
-                    for _ak in planner_keys:
-                        _planner_mark_cooldown(_ak, model_name, 20.0)
-            safe_err = str(e).replace(api_key, "[KEY]")
-            skip_note = " (skipping stalled model)" if model_name in stalled_models else ""
-            print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> {type(e).__name__}: {safe_err}{skip_note}; trying fallback...", flush=True)
-            continue
-    if last_err is not None:
-        raise last_err
-    raise RuntimeError("No planner models configured")
+def _planner_generation_config(model_name: str, temperature: float, max_tokens: int = 320) -> dict:
+    return _planner_mod._planner_generation_config(sys.modules[__name__], model_name, temperature, max_tokens)
+
+
+def _build_planner_body(system_prompt: str, img_b64: str | None, prompt_text: str, model_name: str, temperature: float, max_tokens: int = 320) -> bytes:
+    return _planner_mod._build_planner_body(sys.modules[__name__], system_prompt, img_b64, prompt_text, model_name, temperature, max_tokens)
+
+
+def _post_planner_with_thinking_fallback(
+    url: str,
+    system_prompt: str,
+    img_b64: str | None,
+    prompt_text: str,
+    model_name: str,
+    temperature: float,
+    timeout: float,
+    max_tokens: int = 320,
+) -> dict:
+    return _planner_mod._post_planner_with_thinking_fallback(sys.modules[__name__], url, system_prompt, img_b64, prompt_text, model_name, temperature, timeout, max_tokens)
+
+
+def _plan_next_step(goal: str, img_b64: str | None, context: dict, history: list[dict]) -> dict:
+    return _planner_mod._plan_next_step(sys.modules[__name__], goal, img_b64, context, history)
 
 
 GOAL_CANCEL = threading.Event()
 GOAL_ACTIVE = threading.Event()
+GOAL_PAUSED = goal_pause.GOAL_PAUSED
 APP_EXIT = threading.Event()
+
+
+def is_goal_paused() -> bool:
+    return goal_pause.is_paused()
+
+
+def goal_pause_reason() -> str:
+    return goal_pause.get_pause_reason()
+
+
+def pause_active_goal(reason: str = "you disturbed the screen") -> dict:
+    if not GOAL_ACTIVE.is_set():
+        return {"ok": False, "paused": False, "error": "No active goal to pause."}
+    return goal_pause.pause_goal(reason, emit_notice=lambda m: _emit_watch_notice(m, echo=False))
+
+
+def resume_active_goal() -> dict:
+    return goal_pause.resume_goal(emit_notice=lambda m: _emit_watch_notice(m, echo=False))
+_KILL_LOCK = threading.Lock()
+_KILL_SEQ = 0
+_ACTIVE_CANCEL_HOOK = None
+
+
+def set_active_cancel_hook(hook) -> None:
+    global _ACTIVE_CANCEL_HOOK
+    with _KILL_LOCK:
+        _ACTIVE_CANCEL_HOOK = hook
+
+
+def clear_active_cancel_hook(hook) -> None:
+    global _ACTIVE_CANCEL_HOOK
+    with _KILL_LOCK:
+        if _ACTIVE_CANCEL_HOOK is hook:
+            _ACTIVE_CANCEL_HOOK = None
+
+
+def _bump_kill_seq() -> tuple[int, object]:
+    global _KILL_SEQ
+    with _KILL_LOCK:
+        _KILL_SEQ += 1
+        return _KILL_SEQ, _ACTIVE_CANCEL_HOOK
 _PLANNER_COOLDOWN_UNTIL = 0.0
 _PLANNER_CONSECUTIVE_ERRS = 0
 _LAST_SEARCH_CLICK_TS = 0.0
@@ -3036,6 +3381,9 @@ def _commit_goal_steer_locked() -> None:
         return
     bare_words = [w for w in _re.findall(r"[a-z0-9]+", msg.lower()) if w]
     if not bare_words or all(w in _GOAL_STEER_FILLERS for w in bare_words):
+        return
+    joined_alnum = "".join(bare_words)
+    if len(joined_alnum) <= 2 and not joined_alnum.isdigit() and joined_alnum not in ("no", "go", "up"):
         return
     if _GOAL_STEER_QUEUE and _GOAL_STEER_QUEUE[-1].lower() == msg.lower():
         return
@@ -3084,11 +3432,13 @@ def _drain_goal_steers(force_flush: bool = True) -> list[str]:
         return out
 
 
-def cancel_active_goal(reason: str = "User interrupted"):
+def cancel_active_goal(reason: str = "User interrupted", force: bool = False):
     _clear_goal_steers()
-    if GOAL_ACTIVE.is_set() and not GOAL_CANCEL.is_set():
+    was_active = GOAL_ACTIVE.is_set()
+    if (was_active or force) and not GOAL_CANCEL.is_set():
         GOAL_CANCEL.set()
-        print(f"\n[GOAL CANCELLED] {reason} — will NOT restart.", flush=True)
+        if was_active:
+            print(f"\n[GOAL CANCELLED] {reason} — will NOT restart.", flush=True)
 
 import re as _re
 
@@ -3159,6 +3509,90 @@ _MODE_LOCK = threading.Lock()
 _MODE_SYNC_EVENT = threading.Event()
 _PENDING_MODE_HINT: str | None = None
 _OPEN_SETTINGS_EVENT = threading.Event()
+_FILE_MATCHES_LOCK = threading.Lock()
+_PENDING_FILE_MATCHES: dict | None = None
+_CLOSE_FILE_MATCHES = False
+
+
+def _shortlist_contenders(matches: list, *, score_gap: float = 6.0, max_items: int = 6) -> list[dict]:
+    """Keep only close top contenders (never weak tail noise or pure-semantic guesses alongside real hits)."""
+    norm: list[dict] = []
+    for raw in matches or []:
+        if isinstance(raw, dict):
+            path_s = str(raw.get("path") or "").strip()
+            name_s = str(raw.get("name") or (pathlib.Path(path_s).name if path_s else "")).strip()
+            if not name_s:
+                continue
+            item = dict(raw)
+            item["name"] = name_s
+            item.setdefault("ext", pathlib.Path(path_s or name_s).suffix)
+            norm.append(item)
+        elif isinstance(raw, str) and raw.strip():
+            p = pathlib.Path(raw.strip())
+            norm.append({"name": p.name, "path": raw.strip(), "ext": p.suffix, "matched_in": "filename"})
+    if not norm:
+        return []
+    has_real_hit = any(
+        isinstance(m.get("score"), (int, float))
+        and float(m["score"]) >= 68.0
+        and str(m.get("matched_in") or "") != "semantic"
+        for m in norm
+    )
+    if has_real_hit:
+        norm = [m for m in norm if str(m.get("matched_in") or "") != "semantic"]
+    if norm and isinstance(norm[0].get("score"), (int, float)):
+        top_sc = max(float(m.get("score") or 0.0) for m in norm)
+        norm = [m for m in norm if not isinstance(m.get("score"), (int, float)) or float(m["score"]) >= top_sc - score_gap]
+    return norm[:max_items]
+
+
+def _clear_file_matches() -> None:
+    global _PENDING_FILE_MATCHES, _CLOSE_FILE_MATCHES
+    with _FILE_MATCHES_LOCK:
+        _PENDING_FILE_MATCHES = None
+        _CLOSE_FILE_MATCHES = True
+
+
+def _push_file_matches(
+    search_res: dict,
+    *,
+    only_if_ambiguous: bool = True,
+    delay_s: float = 0.0,
+) -> bool:
+    """Queue shortlist cards ONLY when Jarvis is truly confused/ambiguous with 2+ close contenders."""
+    global _PENDING_FILE_MATCHES, _CLOSE_FILE_MATCHES
+    if not isinstance(search_res, dict):
+        return False
+    if only_if_ambiguous and not search_res.get("ambiguous"):
+        return False
+    contenders = _shortlist_contenders(list(search_res.get("matches") or []))
+    if len(contenders) < 2:
+        return False
+    with _FILE_MATCHES_LOCK:
+        _CLOSE_FILE_MATCHES = False
+        _PENDING_FILE_MATCHES = {
+            "query": str(search_res.get("query") or ""),
+            "matches": contenders,
+            "total_matches": len(contenders),
+            "show_after": time.monotonic() + max(0.0, float(delay_s or 0.0)),
+        }
+    return True
+
+
+def _pop_latest_file_matches(*, respect_delay: bool = False) -> dict | None:
+    global _PENDING_FILE_MATCHES, _CLOSE_FILE_MATCHES
+    with _FILE_MATCHES_LOCK:
+        if _CLOSE_FILE_MATCHES:
+            _CLOSE_FILE_MATCHES = False
+            _PENDING_FILE_MATCHES = None
+            return {"close": True}
+        if _PENDING_FILE_MATCHES is None:
+            return None
+        if respect_delay and time.monotonic() < float(_PENDING_FILE_MATCHES.get("show_after") or 0.0):
+            return None
+        payload = _PENDING_FILE_MATCHES
+        _PENDING_FILE_MATCHES = None
+        return payload
 STOP_PATTERN = _re.compile(
     r"\b(?:stop|cancel|abort|never\s*mind|nevermind|ruko|aapu|don'?t\s+do\s+(?:it|that))\b",
     _re.IGNORECASE,
@@ -3186,6 +3620,7 @@ def _wait_for_screen_settle(
     require_change_from: np.ndarray | None = None,
     grid: bool = True,
     cancel_event: threading.Event | None = None,
+    kill_seq: int | None = None,
 ) -> tuple[dict, str | None]:
     """Adaptively poll (140ms) until a loading site completes (CDP readyState or screen settles)."""
     start = time.monotonic()
@@ -3201,16 +3636,22 @@ def _wait_for_screen_settle(
     grace_end = start + (1.2 if require_change_from is not None else 0.0)
     last_cdp_ts = 0.0
 
+    def _wait_cancelled() -> bool:
+        return bool(
+            (cancel_event is not None and cancel_event.is_set())
+            or (kill_seq is not None and _KILL_SEQ != kill_seq)
+        )
+
     if min_wait > 0:
         end_min = min(deadline, start + min_wait)
         while time.monotonic() < end_min:
-            if cancel_event is not None and cancel_event.is_set():
-                return {"ok": False, "cancelled": True, "settled": False, "waited": round(time.monotonic() - start, 2)}, None
+            if _wait_cancelled():
+                return {"ok": False, "cancelled": True, "settled": False, "waited": round(time.monotonic() - start, 2), "error": "Cancelled by user (Esc×2)."}, None
             time.sleep(min(0.05, end_min - time.monotonic()))
 
     while time.monotonic() < deadline:
-        if cancel_event is not None and cancel_event.is_set():
-            return {"ok": False, "cancelled": True, "settled": False, "waited": round(time.monotonic() - start, 2)}, None
+        if _wait_cancelled():
+            return {"ok": False, "cancelled": True, "settled": False, "waited": round(time.monotonic() - start, 2), "error": "Cancelled by user (Esc×2)."}, None
         curr = _screen_thumb_gray()
         now = time.monotonic()
         if (now - last_cdp_ts) >= 0.25:
@@ -3313,6 +3754,22 @@ def report_network_sample(
 def is_network_slow() -> bool:
     with _NET_LOCK:
         return _NET_SLOW
+
+
+_LIVE_CONNECTED = False
+_LIVE_OFFLINE = False
+
+
+def is_live_connected() -> bool:
+    return bool(_LIVE_CONNECTED)
+
+
+def get_connection_state() -> str:
+    if _LIVE_CONNECTED:
+        return "Connected"
+    if _LIVE_OFFLINE:
+        return "Offline"
+    return "Connecting"
 
 
 def get_network_status() -> tuple[bool, int | None, str]:
@@ -3527,17 +3984,254 @@ def _take_pending_mode_hint() -> str | None:
         return hint
 
 
+_PENDING_LOAD_RESUME: dict | None = None
+
+
+def _schedule_load_resume(reason: str, request_hint: str = "", window_hint: str = "", min_wait: float = 0.8) -> None:
+    """Schedule a single one-shot wakeup turn for gemini-4-live once a loading app/page finishes settling."""
+    global _PENDING_LOAD_RESUME
+    now = time.monotonic()
+    with _MODE_LOCK:
+        _PENDING_LOAD_RESUME = {
+            "reason": str(reason or "loading")[:120],
+            "request": str(request_hint or "")[:240],
+            "window": str(window_hint or "")[:120],
+            "armed_ts": now,
+            "min_wait": max(0.3, float(min_wait)),
+            "expires_ts": now + 25.0,
+            "base_thumb": _screen_thumb_gray(),
+            "saw_change": False,
+            "last_change_ts": now,
+        }
+
+
+def _clear_load_resume() -> None:
+    global _PENDING_LOAD_RESUME
+    with _MODE_LOCK:
+        _PENDING_LOAD_RESUME = None
+
+
+def _pop_ready_load_resume() -> str | None:
+    """Return a one-shot wakeup prompt once the pending loading screen settles (or None if still loading/inactive)."""
+    global _PENDING_LOAD_RESUME
+    if GOAL_ACTIVE.is_set() or GOAL_CANCEL.is_set() or APP_EXIT.is_set():
+        return None
+    with _MODE_LOCK:
+        rec = _PENDING_LOAD_RESUME
+    if not rec:
+        return None
+    now = time.monotonic()
+    if now >= rec["expires_ts"]:
+        _clear_load_resume()
+        return None
+    if now - rec["armed_ts"] < rec["min_wait"]:
+        return None
+    cur_t = _screen_thumb_gray()
+    prev_t = rec.get("base_thumb")
+    changed = False
+    if cur_t is not None and prev_t is not None and cur_t.shape == prev_t.shape:
+        changed = float(np.mean(np.abs(cur_t - prev_t))) >= 1.2
+    with _MODE_LOCK:
+        rec = _PENDING_LOAD_RESUME
+        if not rec:
+            return None
+        if changed:
+            rec["saw_change"] = True
+            rec["last_change_ts"] = now
+            rec["base_thumb"] = cur_t
+            return None
+        settled_for = now - rec["last_change_ts"]
+        waited = now - rec["armed_ts"]
+        if not ((rec["saw_change"] and settled_for >= 0.55) or waited >= 4.0):
+            return None
+        req_hint = rec.get("request") or ""
+        reason = rec.get("reason") or "app finished loading"
+        _PENDING_LOAD_RESUME = None
+    extra = f" Original pending request: {req_hint}" if req_hint else ""
+    print(f"[WAKE] Resuming after loading settled ({reason}).", flush=True)
+    return (
+        f"[SYSTEM: The app/page finished loading ({reason}). Inspect the fresh screen and immediately "
+        f"continue the pending task without waiting for the user to prompt again.{extra}]"
+    )
+
+
 def stop_active_task(reason: str = "Stopped by user") -> dict:
-    """Cancel any running goal loop or background chat watch."""
+    """Cancel any running goal loop, tool call, chat watch, or one-shot watch without disconnecting the live session."""
+    kill_seq, hook = _bump_kill_seq()
     stopped_goal = GOAL_ACTIVE.is_set()
-    stopped_watch = WATCH_ACTIVE.is_set()
-    if stopped_goal:
-        cancel_active_goal(reason)
-    if stopped_watch:
-        cancel_watch_chat(reason)
-    if stopped_goal or stopped_watch:
-        print(f"[TASK] Stopped active task (goal={stopped_goal}, watch={stopped_watch}).", flush=True)
-    return {"ok": True, "stopped_goal": stopped_goal, "stopped_watch": stopped_watch}
+    stopped_watch = WATCH_ACTIVE.is_set() or (active_watch_count() > 0)
+    cancel_active_goal(reason, force=True)
+    _clear_load_resume()
+    goal_pause.clear_pause_state()
+    try:
+        nav.PREP.invalidate()
+    except Exception:
+        pass
+    with _WATCH_LOCK:
+        has_watch_ev = _WATCH_STOP_EVENT is not None
+    if stopped_watch or has_watch_ev:
+        stopped_names = cancel_watch_chat(reason)
+        if stopped_names:
+            stopped_watch = True
+    stopped_watches = 0
+    try:
+        nw = nav.WATCHES.handle(sys.modules[__name__], "stop_watch", {})
+        if isinstance(nw, dict):
+            stopped_watches = int(nw.get("stopped") or 0)
+    except Exception:
+        stopped_watches = 0
+    hook_called = False
+    if callable(hook):
+        try:
+            hook(kill_seq)
+            hook_called = True
+        except Exception:
+            pass
+    if stopped_goal or stopped_watch or stopped_watches:
+        print(
+            f"[TASK] Stopped active task (goal={stopped_goal}, watch={stopped_watch}, watches={stopped_watches}, hook={hook_called}).",
+            flush=True,
+        )
+    return {
+        "ok": True,
+        "stopped_goal": stopped_goal,
+        "stopped_watch": stopped_watch,
+        "stopped_watches": stopped_watches,
+        "hook_called": hook_called,
+        "kill_seq": kill_seq,
+    }
+
+
+def set_auto_next_reels(enabled: bool, *, persist: bool = True) -> dict:
+    flag = bool(enabled)
+    if persist:
+        try:
+            state_store.STATE.set_monitor_prefs(auto_next_reels=flag)
+        except Exception:
+            pass
+    ext_res = {"ok": False, "error": "Chrome extension is not connected."}
+    if EXT_BRIDGE.is_connected():
+        ext_res = EXT_BRIDGE.set_auto_next(flag)
+    label = "ENABLED" if flag else "DISABLED"
+    print(f"[AUTO-NEXT] Reels/Shorts auto-next {label} (ext_ok={bool(ext_res.get('ok'))}).", flush=True)
+    if not ext_res.get("ok"):
+        return {
+            "ok": True,
+            "enabled": flag,
+            "synced_extension": False,
+            "note": "Saved preference; reload/connect the Jarvis DOM Bridge Chrome extension to activate immediately.",
+        }
+    return {"ok": True, "enabled": flag, "synced_extension": True}
+
+
+def get_operating_mode() -> str:
+    return modes_mod.get_mode()
+
+
+def set_operating_mode(mode: str, *, persist: bool = True, notify_live: bool = True) -> dict:
+    res = modes_mod.set_mode(mode)
+    if not res.get("ok"):
+        return res
+    norm = res["mode"]
+    if persist:
+        try:
+            state_store.STATE.set_runtime_prefs(operating_mode=norm)
+        except Exception:
+            pass
+    if notify_live:
+        push_live_hint(modes_mod.mode_live_hint(norm))
+    print(f"[MODE] Operating mode -> {res['label']} ({norm})", flush=True)
+    return res
+
+
+def forget_all_tasks(reason: str = "Double-tap Esc") -> dict:
+    """Immediately stop AND erase all active/pending tasks, watch jobs, watch memory, and task state so nothing restarts."""
+    global _WATCH_GEN, _WATCH_CONTACT, _WATCH_GOAL, _WATCH_STOP_EVENT
+    global _PLANNER_COOLDOWN_UNTIL, _PLANNER_CONSECUTIVE_ERRS
+    global _LAST_SEARCH_CLICK_TS, _LAST_CLICKED_UI_TARGET, _LAST_SEARCH_TYPED, _LAST_SEARCH_TYPED_TS
+    global _LAST_MEDIA_INTENT, _LAST_SCROLL_INTENT, _LAST_SCROLL_INTENT_TS
+    res = stop_active_task(reason)
+    # Bump generation and wipe watch registry + persisted 30-min watch continuity so nothing can resume or re-save.
+    with _WATCH_LOCK:
+        _WATCH_GEN += 1
+        old_ev = _WATCH_STOP_EVENT
+        if old_ev is not None:
+            old_ev.set()
+        for j in _WATCH_JOBS.values():
+            ev_j = j.get("stop_event")
+            if ev_j is not None:
+                ev_j.set()
+        forgotten_watches = len(_WATCH_JOBS)
+        forgotten_mem = len(_WATCH_MEMORY)
+        _WATCH_JOBS.clear()
+        _WATCH_MEMORY.clear()
+        _WATCH_CONTACT = ""
+        _WATCH_GOAL = ""
+        _WATCH_STOP_EVENT = None
+    WATCH_ACTIVE.clear()
+    WATCH_CANCEL.set()
+    try:
+        if state_store.STATE.is_enabled():
+            state_store.STATE.set_watch_memory({})
+    except Exception:
+        pass
+    _PLANNER_COOLDOWN_UNTIL = 0.0
+    _PLANNER_CONSECUTIVE_ERRS = 0
+    _LAST_SEARCH_CLICK_TS = 0.0
+    _LAST_CLICKED_UI_TARGET = ""
+    _LAST_SEARCH_TYPED = ""
+    _LAST_SEARCH_TYPED_TS = 0.0
+    _LAST_MEDIA_INTENT = ""
+    _LAST_SCROLL_INTENT = ""
+    _LAST_SCROLL_INTENT_TS = 0.0
+    _take_pending_mode_hint()
+    _clear_load_resume()
+    _drain_user_text()
+    _drain_goal_steers(force_flush=True)
+    _clear_file_matches()
+    modes_mod.clear_bg_tab()
+    goal_pause.clear_pause_state()
+    try:
+        state_store.STATE.set_monitor_prefs(auto_next_reels=False)
+    except Exception:
+        pass
+    if EXT_BRIDGE.is_connected():
+        try:
+            EXT_BRIDGE.set_auto_next(False)
+        except Exception:
+            pass
+    try:
+        nav.PREP.invalidate()
+    except Exception:
+        pass
+    try:
+        annotate_mod.ANNOTATOR.clear()
+    except Exception:
+        pass
+    res["forgotten_watches"] = forgotten_watches
+    res["forgotten_watch_memory"] = forgotten_mem
+    return res
+
+
+def emergency_stop(reason: str = "Double-tap Esc") -> dict:
+    """Stop AND forget all active/pending tasks permanently without pausing the live Jarvis session."""
+    res = forget_all_tasks(reason)
+    released = hotkeys_mod.release_stuck_keys()
+    player = globals().get("_ACTIVE_PLAYER")
+    if player is not None and hasattr(player, "clear"):
+        try:
+            player.clear()
+        except Exception:
+            pass
+    _emit_watch_notice("Stopped and forgot all tasks (Esc×2).")
+    print(
+        f"[KILL] {reason} -> goal={res.get('stopped_goal')}, watch={res.get('stopped_watch')}, "
+        f"watches={res.get('stopped_watches', 0)}, forgot_mem={res.get('forgotten_watch_memory', 0)}, "
+        f"hook={res.get('hook_called', False)}, released_keys={len(released)}",
+        flush=True,
+    )
+    res["released_keys"] = released
+    return res
 
 
 _WATCH_CANCEL_NEGATION_RE = _re.compile(
@@ -3575,14 +4269,14 @@ Your job is to watch for genuinely NEW incoming messages from the specified CONT
 Return STRICT JSON:
 {
   "thought": "Brief check of the chat header, latest incoming bubble vs outgoing bubble, and whether it is NEW.",
-  "action": "reply | send_file | wait | wrong_chat | done | failed",
+  "action": "reply | send_file | needs_user_info | wait | wrong_chat | done | failed",
   "incoming_message": "Exact text of the newest incoming message from CONTACT (empty if none)",
   "reply_text": "Message text (for 'reply') or optional short caption (for 'send_file')",
   "file_query": "Filename or content phrase to search in allowed folders (required ONLY when action is 'send_file')",
   "file_types": "Optional extension filter like 'pdf', 'docx', 'pptx', 'xlsx', 'image', 'video', 'png', 'jpg', 'mp4' (for 'send_file')",
   "input_x": 600,
   "input_y": 930,
-  "summary": "Short status summary (required when action is 'done' or 'failed')"
+  "summary": "Short status summary (required when action is 'done', 'failed', or 'needs_user_info')"
 }
 
 Rules:
@@ -3593,174 +4287,78 @@ Rules:
 5. COMPOSER COORDINATES: Include approximate normalized (0..1000) coordinates of the message input box in input_x, input_y as fallback.
 6. SAFETY: Never share passwords, OTPs, bank/card details, money transfers, or risky unapproved commitments.
 7. SENDING DOCUMENTS: ONLY when GOAL allows sending documents/files AND CONTACT clearly requests a specific document/file (e.g. 'send your Infosys resume', 'share the review 1 ppt'), return action="send_file" with file_query (and optional file_types + optional short caption in reply_text). Never send secrets (.env, keys, credentials) or guess when GOAL does not allow file sharing.
+8. NEVER GUESS OR SEND PLACEHOLDERS: Never output template placeholders like [your_username], [insert link], <handle>, TBD, or fake facts, and never say "sending it now" without actually sending. If a required personal fact is missing, return action="needs_user_info" with summary naming the missing detail instead of replying.
 """
 
 
-def _call_planner_json(system_prompt: str, img_b64: str, prompt_text: str, temperature: float = 0.1) -> dict:
-    import urllib.error
+def _call_planner_json(system_prompt: str, img_b64: str | None, prompt_text: str, temperature: float = 0.1) -> dict:
+    return _planner_mod._call_planner_json(sys.modules[__name__], system_prompt, img_b64, prompt_text, temperature)
 
-    keys = load_gemini_keys()
-    planner_keys = _planner_ordered_keys(keys, advance=True)
-    body = json.dumps({
-        "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{
-            "role": "user",
-            "parts": [
-                {"inlineData": {"mimeType": "image/jpeg", "data": img_b64}},
-                {"text": prompt_text},
-            ],
-        }],
-        "generationConfig": {
-            "temperature": temperature,
-            "responseMimeType": "application/json",
-        },
-    }).encode("utf-8")
 
+_REAL_CALL_PLANNER_JSON = _call_planner_json
+
+
+def _verify_with_decisions(goal: str, image_b64: str | None, payload_json: str) -> dict | None:
+    if not decisions.is_enabled():
+        return None
     try:
-        req_timeout = max(5, min(20, int(os.getenv("DESKTOP_PLANNER_TIMEOUT", "8").strip() or "8")))
-    except ValueError:
-        req_timeout = 8
-    candidates = _get_planner_models()
-    routes = _planner_route_candidates(planner_keys, candidates)
-    bad_keys: set[int] = set()
-    stalled_models: set[str] = set()
-    model_timeouts: dict[str, int] = {}
-    last_err = None
-    had_failure = False
-    for r_idx, (key_idx, api_key, model_name) in enumerate(routes):
-        if key_idx in bad_keys or model_name in stalled_models:
-            continue
-        disp_num = (keys.index(api_key) + 1) if api_key in keys else (key_idx + 1)
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        t_req0 = time.perf_counter()
-        try:
-            out = _planner_post_json(url, body, timeout=req_timeout)
-            _planner_record_latency(api_key, model_name, time.perf_counter() - t_req0)
-            if had_failure:
-                print(f"[PLANNER] Fallback succeeded -> {model_name} (key #{disp_num}/{len(keys)})", flush=True)
-            return out
-        except urllib.error.HTTPError as e:
-            last_err = e
-            had_failure = True
-            safe_reason = str(e.reason or "").replace(api_key, "[KEY]")
-            if e.code in (401, 403):
-                bad_keys.add(key_idx)
-                _planner_mark_cooldown(api_key, model_name, 300.0)
-                print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}; skipping key...", flush=True)
-                continue
-            if e.code in (404, 429, 500, 502, 503, 504):
-                _planner_mark_cooldown(api_key, model_name, 60.0 if e.code in (429, 503) else 25.0)
-                print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}; trying fallback...", flush=True)
-                if r_idx + 1 < len(routes):
-                    time.sleep(0.3)
-                continue
-            print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> HTTP {e.code} {safe_reason}", flush=True)
-            raise
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            _planner_mark_cooldown(api_key, model_name, 15.0)
-            is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
-            if is_timeout:
-                report_network_sample(stall=True, reason="timeout")
-                model_timeouts[model_name] = model_timeouts.get(model_name, 0) + 1
-                if model_timeouts[model_name] >= 2:
-                    stalled_models.add(model_name)
-                    for _ak in planner_keys:
-                        _planner_mark_cooldown(_ak, model_name, 20.0)
-            had_failure = True
-            safe_err = str(e).replace(api_key, "[KEY]")
-            skip_note = " (skipping stalled model)" if model_name in stalled_models else ""
-            print(f"[PLANNER] {model_name} (key #{disp_num}/{len(keys)}) -> {type(e).__name__}: {safe_err}{skip_note}; trying fallback...", flush=True)
-            last_err = e
-            continue
-    if last_err is not None:
-        raise last_err
-    raise RuntimeError("No planner models configured")
+        keys = load_gemini_keys()
+    except Exception:
+        return None
+    return decisions.verify_completion_fast(goal, image_b64, payload_json, keys)
 
 
 def _post_fast_json_raw(url: str, body: bytes, timeout: float) -> dict:
-    """Fast keep-alive POST returning raw Gemini JSON dict."""
-    import urllib.error
-    import requests
-    from requests.adapters import HTTPAdapter
+    return _planner_mod._post_fast_json_raw(sys.modules[__name__], url, body, timeout)
 
-    sess = getattr(_PLANNER_HTTP_TLS, "session", None)
-    if sess is None:
-        sess = requests.Session()
-        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
-        sess.mount("https://", adapter)
-        sess.mount("http://", adapter)
-        _PLANNER_HTTP_TLS.session = sess
-    try:
-        resp = sess.post(url, data=body, headers={"Content-Type": "application/json"}, timeout=timeout)
-    except requests.exceptions.Timeout as exc:
-        raise TimeoutError(str(exc) or "timed out") from exc
-    except requests.exceptions.RequestException as exc:
-        raise OSError(str(exc)) from exc
-    if resp.status_code >= 400:
-        raise urllib.error.HTTPError(url, resp.status_code, resp.reason or "HTTP Error", resp.headers, None)
-    return resp.json()
+
+def _post_fast_with_thinking_fallback(
+    url: str,
+    payload_builder,
+    model_name: str,
+    timeout: float,
+) -> dict:
+    return _planner_mod._post_fast_with_thinking_fallback(sys.modules[__name__], url, payload_builder, model_name, timeout)
 
 
 def _check_visual_condition(condition: str, target: str = "") -> tuple[bool, str]:
-    """Low-cost on-change visual condition check (640px JPEG, flash-lite, 4.5s timeout, latency-sorted keys)."""
-    import urllib.error
+    return _planner_mod._check_visual_condition(sys.modules[__name__], condition, target)
 
-    cond_s = str(condition or "").strip()
-    if not cond_s:
-        return False, ""
-    try:
-        raw_img = ImageGrab.grab()
-        raw_img.thumbnail((640, 640), Image.Resampling.BILINEAR)
-        buf = io.BytesIO()
-        raw_img.convert("RGB").save(buf, format="JPEG", quality=55)
-        b64_img = base64.b64encode(buf.getvalue()).decode("ascii")
-    except Exception:
-        return False, ""
 
-    keys = load_gemini_keys()
-    raw_order = _planner_ordered_keys(keys, advance=True)
-    candidates = _get_fast_models()
-    routes = _planner_route_candidates(raw_order, candidates)
-    body = json.dumps({
-        "systemInstruction": {"parts": [{"text": (
-            "Inspect the screenshot carefully and decide strictly whether the user's monitor condition is CURRENTLY TRUE on screen. "
-            'Reply ONLY JSON: {"matched": true or false, "reason": "short 3-8 word phrase"}.'
-        )}]},
-        "contents": [{
-            "role": "user",
-            "parts": [
-                {"inlineData": {"mimeType": "image/jpeg", "data": b64_img}},
-                {"text": f"Window: {target or 'any'}\nCondition: {cond_s}"},
-            ],
-        }],
-        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 64, "responseMimeType": "application/json"},
-    }).encode("utf-8")
+_PLACEHOLDER_REPLY_RE = _re_priv.compile(
+    r"(?:"
+    r"\[(?:your[_ ][^\]]+|insert[^\]]*|fill[^\]]*|add[^\]]*|enter[^\]]*|placeholder[^\]]*|"
+    r"username|user[_ ]?id|handle|email|phone|number|mobile|address|link|url|name|date|time|otp|code|password|account|detail[s]?)\]"
+    r"|<(?:\s*your[_ ][^>]+|username|user[_ ]?id|handle|email|phone|number|address|link|url|name|placeholder[^>]*)\s*>"
+    r"|\{\s*(?:your[_ ][^}]+|username|handle|email|phone|address|link|url|name)\s*\}"
+    r"|\byour_(?:username|handle|email|phone|name|address|link|url|id)\b"
+    r"|\b(?:insert_[a-z0-9_]+|replace_with_[a-z0-9_]+)\b"
+    r"|\b(?:example\.com|yourname@|you@example)\b"
+    r")",
+    _re_priv.I,
+)
+_PRIVATE_SEARCH_QUERY_RE = _re_priv.compile(
+    r"\b(?:my\s+(?:username|handle|password|otp|pin|cvv|email|phone|number|address|bank|card|account|salary|aadhaar|pan|token|api\s*key)|"
+    r"password|otp|cvv|api[_\s]?key|private[_\s]?key|secret[_\s]?key)\b",
+    _re_priv.I,
+)
+_MEM_SECRET_RE = _re_priv.compile(r"\b(?:password|passwd|pwd|otp|cvv|pin|card|bank|upi|secret|token|api[_\s]?key|private[_\s]?key)\b", _re_priv.I)
 
-    bad_keys: set[int] = set()
-    for key_idx, api_key, model_name in routes:
-        if key_idx in bad_keys or APP_EXIT.is_set():
-            continue
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        t0 = time.perf_counter()
-        try:
-            data = _post_fast_json_raw(url, body, timeout=4.5)
-            txt = "".join(str(p.get("text") or "") for p in (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []))
-            parsed = json.loads(txt)
-            _planner_record_latency(api_key, model_name, time.perf_counter() - t0)
-            return bool(parsed.get("matched")), str(parsed.get("reason") or cond_s).strip()
-        except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
-                bad_keys.add(key_idx)
-                _planner_mark_cooldown(api_key, model_name, 300.0)
-            elif e.code in (429, 503):
-                _planner_mark_cooldown(api_key, model_name, 60.0)
-            continue
-        except (TimeoutError, OSError):
-            _planner_mark_cooldown(api_key, model_name, 15.0)
-            continue
-        except Exception:
-            continue
-    return False, ""
+
+def _contains_unknown_placeholder(text: str) -> bool:
+    return _wa_mod._contains_unknown_placeholder(sys.modules[__name__], text)
+
+
+def _get_search_models() -> list[str]:
+    return _wa_mod._get_search_models(sys.modules[__name__])
+
+
+def _safe_saved_user_facts(limit: int = 12) -> list[str]:
+    return _wa_mod._safe_saved_user_facts(sys.modules[__name__], limit)
+
+
+def _search_public_info_for_chat(query: str) -> str:
+    return _wa_mod._search_public_info_for_chat(sys.modules[__name__], query)
 
 
 def _generate_fast_chat_reply(
@@ -3769,185 +4367,15 @@ def _generate_fast_chat_reply(
     incoming_text: str,
     recent_dialogue: list[str],
     transcript: list[dict],
+    *,
+    search_context: str = "",
+    allow_search: bool = True,
 ) -> str:
-    """Text-only fast reply via flash-lite (no screenshot upload, maxOutputTokens=96, 4.5s timeout)."""
-    import urllib.error
-
-    keys = load_gemini_keys()
-    raw_order = _planner_ordered_keys(keys, advance=True)
-    candidates = _get_fast_models()
-    routes = _planner_route_candidates(raw_order, candidates)
-    ctx_lines = recent_dialogue[-6:] or [f"{'You' if m.get('from')=='me' else contact}: {m.get('text','')}" for m in transcript[-6:]]
-    prompt = (
-        f"Contact: {contact}\n"
-        f"Goal/tone: {goal}\n"
-        f"Recent messages:\n" + "\n".join(ctx_lines) + "\n"
-        f"Latest incoming message from {contact}: {incoming_text}\n"
-        "Write ONLY the exact short reply message to send (1 concise natural sentence, no quotes, no prefixes). "
-        "Reply WAIT if no reply is needed (e.g. just an emoji ack/system note)."
-    )
-    body = json.dumps({
-        "systemInstruction": {"parts": [{"text": "You reply concisely and naturally on WhatsApp following the user's exact goal and language/tone. Never invent private facts, OTPs, or commitments. NEVER pretend you sent a file or reply with just a filename like 'Here is the file: foo.pdf'. If the contact is asking for or selecting a file/document, reply strictly SEND_FILE:<exact filename or topic>."}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.45, "maxOutputTokens": 96},
-    }).encode("utf-8")
-
-    bad_keys: set[int] = set()
-    for key_idx, api_key, model_name in routes:
-        if key_idx in bad_keys or APP_EXIT.is_set():
-            continue
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        t0 = time.perf_counter()
-        try:
-            data = _post_fast_json_raw(url, body, timeout=4.5)
-            txt = "".join(str(p.get("text") or "") for p in (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])).strip()
-            txt = txt.strip(" \"'")
-            _planner_record_latency(api_key, model_name, time.perf_counter() - t0)
-            if not txt or txt.upper() == "WAIT":
-                return ""
-            return txt[:240]
-        except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
-                bad_keys.add(key_idx)
-                _planner_mark_cooldown(api_key, model_name, 300.0)
-            elif e.code in (429, 503):
-                _planner_mark_cooldown(api_key, model_name, 60.0)
-            continue
-        except (TimeoutError, OSError):
-            _planner_mark_cooldown(api_key, model_name, 15.0)
-            continue
-        except Exception:
-            continue
-    return ""
+    return _wa_mod._generate_fast_chat_reply(sys.modules[__name__], contact, goal, incoming_text, recent_dialogue, transcript, search_context=search_context, allow_search=allow_search)
 
 
 def _read_whatsapp_structured_state(scope: str = "active", root_ctrl=None) -> dict:
-    """Read live WhatsApp chat bubbles via cached FindAllBuildCache, classifying incoming vs outgoing cleanly."""
-    import re as _re_wr
-
-    sw, sh = pyautogui.size()
-    state: dict = {"compose_name": "", "header_contact": "", "messages": [], "pane_x": int(sw * 0.43)}
-    try:
-        with auto.UIAutomationInitializerInThread():
-            import uiautomation.uiautomation as _u
-
-            root = root_ctrl if root_ctrl is not None else _uia_root(scope)
-            if not root or not root.Exists(0, 0):
-                return state
-            doc = _browser_document_root(root)
-            sr = doc if doc is not None else root
-            raw_sr = getattr(sr, "Element", None)
-            if raw_sr is None:
-                return state
-
-            uia = _u._AutomationClient.instance().IUIAutomation
-            cond = uia.CreateOrConditionFromArray([
-                uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.DataItemControl),
-                uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.EditControl),
-                uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.ButtonControl),
-            ])
-            cr = uia.CreateCacheRequest()
-            cr.AddProperty(_u.PropertyId.NameProperty)
-            cr.AddProperty(_u.PropertyId.ControlTypeProperty)
-            cr.AddProperty(_u.PropertyId.BoundingRectangleProperty)
-            cr.AddProperty(_u.PropertyId.IsOffscreenProperty)
-            arr = raw_sr.FindAllBuildCache(4, cond, cr)
-
-            compose_right = compose_top = compose_left = header_left = None
-            raw_rows = []
-            for i in range(arr.Length if arr else 0):
-                try:
-                    el = arr.GetElement(i)
-                    if el.CachedIsOffscreen:
-                        continue
-                    rc = el.CachedBoundingRectangle
-                    if not rc or (rc.right - rc.left) <= 2 or (rc.bottom - rc.top) <= 2:
-                        continue
-                    ct = el.CachedControlType
-                    cn = (el.CachedName or "").strip()
-                    low = cn.lower()
-                except Exception:
-                    continue
-                if ct in (_u.ControlType.EditControl, _u.ControlType.DocumentControl) and any(
-                    w in low for w in ("type a message", "write a message", "send a message")
-                ):
-                    state["compose_name"] = cn
-                    compose_left, compose_right, compose_top = int(rc.left), int(rc.right), int(rc.top)
-                    state["compose_xy"] = (int((rc.left + rc.right) // 2), int((rc.top + rc.bottom) // 2))
-                elif ct == _u.ControlType.ButtonControl and low.startswith("contact info "):
-                    state["header_contact"] = cn[13:].strip()
-                    header_left = int(rc.left)
-                elif ct == _u.ControlType.DataItemControl:
-                    raw_rows.append((int(rc.left), int(rc.right), int(rc.top), int(rc.bottom), el))
-
-            pane_x = (
-                header_left
-                if header_left is not None and header_left >= int(sw * 0.28)
-                else (max(int(sw * 0.30), compose_left - 170) if compose_left is not None else int(sw * 0.43))
-            )
-            max_bot = (compose_top - 4) if compose_top is not None else int(sh * 0.92)
-            state["pane_x"] = pane_x
-            chat_rows = [(t, b, el) for l, r, t, b, el in raw_rows if l >= pane_x - 24 and (r - l) >= 280 and t >= int(sh * 0.12) and b <= max_bot]
-            chat_rows.sort(key=lambda x: x[0])
-            pane_w = max(200, sw - pane_x)
-            _time_re = _re_wr.compile(r"^(?:today|yesterday|\d{1,2}:\d{2}(?:\s*(?:am|pm))?|\d{1,2}/\d{1,2}/\d{2,4})$")
-            for top_v, bot_v, row_el in chat_rows[-10:]:
-                row_ctrl = auto.Control.CreateControlFromElement(row_el)
-                is_out = saw_you_quote = False
-                sender_lbl = ""
-                texts: list[str] = []
-                min_left = sw
-                q = [(row_ctrl, 0)]
-                while q:
-                    c, d = q.pop(0)
-                    try:
-                        ct_n = c.ControlTypeName
-                        nm = (c.Name or "").strip()
-                        low_nm = nm.lower()
-                        rc_c = c.BoundingRectangle
-                    except Exception:
-                        continue
-                    if ct_n == "ImageControl" and any(k in low_nm for k in ("read", "dblcheck", "check", "delivered", "sent")):
-                        is_out = True
-                    elif ct_n == "ButtonControl" and any(k in low_nm for k in (" read", " delivered", " sent", " pending")):
-                        is_out = True
-                    elif ct_n == "GroupControl":
-                        if low_nm == "you:" or low_nm.startswith(("you ", "you\xa0")):
-                            is_out = True
-                        elif low_nm.endswith(":") and len(low_nm) <= 45:
-                            sender_lbl = nm[:-1].strip()
-                        elif rc_c and compose_right is not None and rc_c.right >= compose_right - 15 and rc_c.left >= pane_x + int(pane_w * 0.28):
-                            is_out = True
-                    elif ct_n == "TextControl" and nm:
-                        if nm in ("You", "You:"):
-                            saw_you_quote = True
-                        elif (
-                            not _time_re.match(low_nm)
-                            and low_nm not in ("read", "delivered", "sent", "pending")
-                            and not _re_wr.match(r"^\d+\s+unread\s+messages?$", low_nm)
-                        ):
-                            texts.append(nm)
-                            if rc_c:
-                                min_left = min(min_left, int(rc_c.left))
-                    if d < 8:
-                        try:
-                            for ch in c.GetChildren():
-                                q.append((ch, d + 1))
-                        except Exception:
-                            pass
-                if not is_out and not sender_lbl and texts and min_left >= pane_x + int(pane_w * 0.28):
-                    is_out = True
-                if saw_you_quote and not is_out:
-                    if len(texts) >= 2:
-                        texts = [texts[-1]]
-                    else:
-                        continue
-                joined = " ".join(texts).strip()
-                if joined and not _is_wa_call_or_system_text(joined):
-                    state["messages"].append({"text": joined, "is_out": is_out, "sender": sender_lbl, "cy": (top_v + bot_v) // 2})
-    except Exception:
-        pass
-    return state
+    return _wa_mod._read_whatsapp_structured_state(sys.modules[__name__], scope, root_ctrl)
 
 
 def _fast_plan_watch_reply(
@@ -3959,83 +4387,7 @@ def _fast_plan_watch_reply(
     visible_lines: list[str] | None = None,
     pending_file_options: list[str] | None = None,
 ) -> dict | None:
-    """Fast local WhatsApp delta + zero-LLM file-request check + text-only flash-lite reply.
-    Returns a watch plan dict when handled cleanly, or None to fall back to vision _plan_chat_reply().
-    """
-    if stop_condition and any(w in stop_condition.lower() for w in ("image", "photo", "screenshot", "picture", "color", "status")):
-        return None
-    st = _read_whatsapp_structured_state()
-    msgs = st.get("messages") or []
-    if not msgs:
-        return None
-    # Verify structured header matches contact when available.
-    hdr_c = str(st.get("header_contact") or "").strip()
-    if hdr_c and _semantic_name_score(contact, hdr_c) < 0.65:
-        return None
-    last_msg = msgs[-1]
-    if last_msg.get("is_out"):
-        return {"action": "wait"}
-    inc_txt = str(last_msg.get("text") or "").strip()
-    inc_norm = _norm_msg(inc_txt)
-    if not inc_txt or not inc_norm:
-        return None
-    if inc_norm == last_incoming_norm:
-        return {"action": "wait"}
-    # 0. Check pending numbered file choices (from our previous 'Multiple files match...' clarification).
-    active_opts = list(pending_file_options or [])
-    if not active_opts:
-        for tm in reversed(transcript[-4:]):
-            if tm.get("from") == "me":
-                parsed_opts = downloads_mod.parse_numbered_options_from_message(str(tm.get("text") or ""))
-                if parsed_opts:
-                    active_opts = parsed_opts
-                    break
-    if active_opts:
-        chosen_fn = downloads_mod.resolve_numbered_file_choice(inc_txt, active_opts)
-        if chosen_fn:
-            return {
-                "action": "send_file",
-                "incoming_message": inc_txt,
-                "file_query": chosen_fn,
-                "file_types": "",
-                "reply_text": "",
-            }
-
-    # 1. Fast zero-LLM file-request detector (English / Hindi / Tenglish + bare filenames w/ spaces).
-    file_req = downloads_mod.extract_wa_file_request(inc_txt)
-    if file_req is not None:
-        return {
-            "action": "send_file",
-            "incoming_message": inc_txt,
-            "file_query": file_req["query"],
-            "file_types": file_req.get("file_type") or "",
-            "reply_text": "",
-        }
-    recent_dialogue = [f"{'You' if m['is_out'] else contact}: {m['text']}" for m in msgs[-8:]]
-    rep = _generate_fast_chat_reply(contact, goal, inc_txt, recent_dialogue, transcript)
-    if not rep:
-        return None
-    # 2. Never send just a filename as plain text — intercept SEND_FILE:<q> or 'Here is the file: Foo.pdf'!
-    intercept_fn = downloads_mod.extract_filename_from_reply_text(rep)
-    if intercept_fn:
-        return {
-            "action": "send_file",
-            "incoming_message": inc_txt,
-            "file_query": intercept_fn,
-            "file_types": "",
-            "reply_text": "",
-        }
-    out_plan: dict = {"action": "reply", "incoming_message": inc_txt, "reply_text": rep}
-    cxy = st.get("compose_xy")
-    if isinstance(cxy, tuple) and len(cxy) == 2:
-        try:
-            sw_c, sh_c = pyautogui.size()
-            if sw_c > 0 and sh_c > 0:
-                out_plan["input_x"] = round(float(cxy[0]) * 1000.0 / float(sw_c), 1)
-                out_plan["input_y"] = round(float(cxy[1]) * 1000.0 / float(sh_c), 1)
-        except Exception:
-            pass
-    return out_plan
+    return _wa_mod._fast_plan_watch_reply(sys.modules[__name__], contact, goal, stop_condition, transcript, last_incoming_norm, visible_lines, pending_file_options)
 
 
 def _plan_chat_reply(
@@ -4050,21 +4402,7 @@ def _plan_chat_reply(
     active_win: str,
     last_incoming: str,
 ) -> dict:
-    payload = {
-        "contact": contact,
-        "goal": goal,
-        "stop_condition": stop_condition or "(none — keep going until stopped)",
-        "replies_sent": f"{replies_sent}/{max_replies}" if max_replies > 0 else f"{replies_sent} (unlimited)",
-        "last_replied_incoming": last_incoming,
-        "active_window": active_win,
-        "transcript": transcript[-20:],
-        "visible_text": visible_text[-60:],
-    }
-    prompt_text = (
-        f"CHAT WATCH STATE:\n{json.dumps(payload, ensure_ascii=False)[:9000]}\n\n"
-        "Inspect the screenshot carefully and decide: reply, wait, wrong_chat, done, or failed."
-    )
-    return _call_planner_json(CHAT_WATCH_PROMPT, img_b64, prompt_text, temperature=0.25)
+    return _wa_mod._plan_chat_reply(sys.modules[__name__], contact, goal, stop_condition, replies_sent, max_replies, transcript, img_b64, visible_text, active_win, last_incoming)
 
 
 def _active_window_box(sw: int, sh: int) -> tuple[int, int, int, int]:
@@ -4158,71 +4496,7 @@ def _activate_hwnd_safe(hwnd: int) -> bool:
 
 
 def _collect_chat_thread_lines(sw: int | None = None, sh: int | None = None, target_win=None) -> list[str]:
-    """Read visible text strictly inside the right-hand chat pane (works foreground OR on a background window)."""
-    if sw is None or sh is None:
-        sw, sh = pyautogui.size()
-    bg_hwnd = 0
-    if target_win is not None:
-        try:
-            bg_hwnd = int(getattr(target_win, "_hWnd", 0) or 0)
-            if bg_hwnd and ctypes.windll.user32.IsIconic(bg_hwnd):
-                return []
-            left = max(0, int(target_win.left))
-            top = max(0, int(target_win.top))
-            right = min(sw, int(target_win.left + target_win.width))
-            bottom = min(sh, int(target_win.top + target_win.height))
-            if right - left < 300 or bottom - top < 250:
-                left, top, right, bottom = 0, 0, sw, sh
-        except Exception:
-            left, top, right, bottom = _active_window_box(sw, sh)
-    else:
-        left, top, right, bottom = _active_window_box(sw, sh)
-    ww, wh = right - left, bottom - top
-    min_x = left + int(ww * (0.28 if ww >= 900 else 0.04))
-    min_y = top + int(wh * 0.14)
-    max_y = top + int(wh * 0.89)
-    lines: list[str] = []
-    seen: set[str] = set()
-    check_hwnd = bg_hwnd or _uia_fg_hwnd()
-    if not _uia_is_hwnd_slow(check_hwnd):
-        try:
-            with auto.UIAutomationInitializerInThread():
-                root = auto.ControlFromHandle(bg_hwnd) if bg_hwnd else _uia_root("active")
-                if root and root.Exists(0, 0):
-                    doc = _browser_document_root(root)
-                    start_root = doc if doc is not None else root
-                    pool = _uia_find_all_cached(
-                        start_root,
-                        ("TextControl", "DocumentControl", "HyperlinkControl", "ListItemControl", "DataItemControl"),
-                        budget=0.35,
-                        max_scan=700,
-                    )
-                    if pool:
-                        for cname, _ctype, cx, cy in pool:
-                            if cx < min_x or not (min_y <= cy <= max_y):
-                                continue
-                            nm = " ".join(str(cname or "").split())
-                            if nm and len(nm) <= 240 and nm not in seen:
-                                seen.add(nm)
-                                lines.append(nm)
-        except Exception:
-            pass
-    if target_win is None and len(lines) < 2:
-        try:
-            x1 = max(0, min_x)
-            y1 = max(0, min_y)
-            x2 = min(sw, right - int(ww * 0.02))
-            y2 = min(sh, max_y)
-            if x2 - x1 > 80 and y2 - y1 > 80:
-                crop = ImageGrab.grab(bbox=(x1, y1, x2, y2))
-                for ln in _ocr_extract_lines(img=crop, timeout=1.8):
-                    txt = " ".join(str(ln.get("t") or "").split())
-                    if txt and len(txt) <= 240 and txt not in seen:
-                        seen.add(txt)
-                        lines.append(txt)
-        except Exception:
-            pass
-    return lines[-120:]
+    return _wa_mod._collect_chat_thread_lines(sys.modules[__name__], sw, sh, target_win)
 
 
 def _chat_text_signature(lines: list[str]) -> tuple[str, ...]:
@@ -4235,132 +4509,11 @@ def _chat_text_signature(lines: list[str]) -> tuple[str, ...]:
 
 
 def _find_chat_composer_cached(min_x: float, min_y: float) -> tuple[int, int] | None:
-    """Fast single-IPC UIA FindAllBuildCache lookup for Edit/Document composer at any tree depth."""
-    try:
-        with auto.UIAutomationInitializerInThread():
-            import uiautomation.uiautomation as _u
-
-            root = _uia_root("active")
-            if not root or not root.Exists(0, 0):
-                return None
-            doc = _browser_document_root(root)
-            sr = doc if doc is not None else root
-            raw_sr = getattr(sr, "Element", None)
-            if raw_sr is None:
-                return None
-            uia = _u._AutomationClient.instance().IUIAutomation
-            cond = uia.CreateOrConditionFromArray([
-                uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.EditControl),
-                uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.DocumentControl),
-            ])
-            cr = uia.CreateCacheRequest()
-            cr.AddProperty(_u.PropertyId.NameProperty)
-            cr.AddProperty(_u.PropertyId.BoundingRectangleProperty)
-            cr.AddProperty(_u.PropertyId.IsOffscreenProperty)
-            arr = raw_sr.FindAllBuildCache(4, cond, cr)
-            best: tuple[int, int, int, int] | None = None
-            for i in range(arr.Length if arr else 0):
-                try:
-                    el = arr.GetElement(i)
-                    if el.CachedIsOffscreen:
-                        continue
-                    rc = el.CachedBoundingRectangle
-                    if not rc or (rc.right - rc.left) < 40 or (rc.bottom - rc.top) < 14:
-                        continue
-                    cx = int((rc.left + rc.right) // 2)
-                    cy = int((rc.top + rc.bottom) // 2)
-                    if cx < min_x or cy < min_y:
-                        continue
-                    nm_low = (el.CachedName or "").strip().lower()
-                    if "search" in nm_low:
-                        continue
-                    if any(k in nm_low for k in ("type a message", "write a message", "send a message")):
-                        score = 0
-                    elif any(k in nm_low for k in ("message", "reply")):
-                        score = 1
-                    else:
-                        score = 2
-                    # Prefer exact composer labels, then lowest box on screen.
-                    cand = (score, -cy, cx, cy)
-                    if best is None or cand[:2] < best[:2]:
-                        best = (score, -cy, cx, cy)
-                except Exception:
-                    continue
-            if best is not None and best[0] <= 1:
-                return (best[2], best[3])
-    except Exception:
-        pass
-    return None
+    return _wa_mod._find_chat_composer_cached(sys.modules[__name__], min_x, min_y)
 
 
 def _focus_chat_input(fallback_xy: tuple[float, float] | None = None) -> bool:
-    sw, sh = pyautogui.size()
-    left, top, right, bottom = _active_window_box(sw, sh)
-    ww, wh = right - left, bottom - top
-    min_x = left + ww * 0.25
-    min_y = top + wh * 0.65
-
-    # 1. Fastest & deepest: cached FindAllBuildCache finds 'Type a message to <Name>' past node #700.
-    cached_xy = _find_chat_composer_cached(min_x, min_y)
-    if cached_xy is not None:
-        pyautogui.moveTo(cached_xy[0], cached_xy[1], duration=0.03)
-        pyautogui.click(cached_xy[0], cached_xy[1])
-        time.sleep(0.08)
-        return True
-
-    # 2. Planner/fast-state exact coordinates when available.
-    if fallback_xy is not None:
-        rx, ry = fallback_xy
-        px, py, _, _ = _resolve_screen_xy(float(rx), float(ry))
-        if (left + ww * 0.30) <= px <= (right - ww * 0.03) and (top + wh * 0.76) <= py <= (bottom - 10):
-            print(f"[WATCH] Clicking planner composer fallback ({px}, {py})", flush=True)
-            pyautogui.moveTo(px, py, duration=0.03)
-            pyautogui.click(px, py)
-            time.sleep(0.08)
-            return True
-
-    for label in ("Type a message", "Write a message", "Send a message", "Message"):
-        hits = _find_ui_elements_by_name(label, scope="active", max_depth=30)
-        in_composer = [h for h in hits if h["cx"] >= min_x and h["cy"] >= min_y]
-        edits = [h for h in in_composer if h["type"] in ("Edit", "ComboBox", "Document")]
-        pick = edits[0] if edits else (in_composer[0] if in_composer and label != "Message" else None)
-        if pick:
-            pyautogui.moveTo(pick["cx"], pick["cy"], duration=0.03)
-            pyautogui.click(pick["cx"], pick["cy"])
-            time.sleep(0.08)
-            return True
-
-    # 3. Direct deep EditControl fallback (WhatsApp Desktop 2026 places 'Type a message to <Name>' past node #700).
-    fg_hwnd = _uia_fg_hwnd()
-    if not _uia_is_hwnd_slow(fg_hwnd):
-        try:
-            for e in _collect_ui_elements("active", max_depth=28, max_items=450):
-                nm_low = str(e.get("name") or "").lower()
-                if (
-                    e.get("type") in ("Edit", "Document")
-                    and e["cx"] >= min_x
-                    and e["cy"] >= top + wh * 0.80
-                    and "search" not in nm_low
-                    and any(k in nm_low for k in ("type a message", "write a message", "message", "reply"))
-                ):
-                    pyautogui.moveTo(e["cx"], e["cy"], duration=0.03)
-                    pyautogui.click(e["cx"], e["cy"])
-                    time.sleep(0.08)
-                    return True
-        except Exception:
-            pass
-
-    # 4. Verified chat-window bottom-right composer fallback (same coordinates send_chat_message uses).
-    win_low = (_active_window_title() or "").lower()
-    if any(app_k in win_low for app_k in ("whatsapp", "telegram", "discord", "slack", "teams")):
-        fx = int(left + ww * 0.60)
-        fy = int(top + wh * 0.91)
-        print(f"[WATCH] Clicking chat-window composer fallback ({fx}, {fy})", flush=True)
-        pyautogui.moveTo(fx, fy, duration=0.03)
-        pyautogui.click(fx, fy)
-        time.sleep(0.08)
-        return True
-    return False
+    return _wa_mod._focus_chat_input(sys.modules[__name__], fallback_xy)
 
 
 def _send_chat_reply(
@@ -4371,50 +4524,48 @@ def _send_chat_reply(
     my_gen: int | None = None,
     job_key: str = "",
 ) -> tuple[bool, str]:
-    """Thread-safe, header-verified chat reply (NEVER types or presses Enter into a wrong chat)."""
-    clean = str(text or "").strip()
-    if not clean:
-        return False, "Empty reply"
+    return _wa_mod._send_chat_reply(sys.modules[__name__], text, contact, fallback_xy, stop_event, my_gen, job_key)
 
-    def _aborted() -> bool:
-        if APP_EXIT.is_set():
-            return True
-        if stop_event is not None and stop_event.is_set():
-            return True
-        if my_gen is not None:
-            with _WATCH_LOCK:
-                if job_key:
-                    j = _WATCH_JOBS.get(job_key)
-                    if (j is None) or (j.get("gen") != my_gen):
-                        return True
-                elif _WATCH_GEN != my_gen:
-                    return True
+
+def _is_attachment_send_label(name: str) -> bool:
+    low = " ".join(str(name or "").strip().lower().split())
+    if not low:
         return False
+    if low == "send":
+        return True
+    if not low.startswith(("send ", "send,")):
+        return False
+    blocked = ("message", "voice", "audio", "sticker", "gif", "emoji", "contact", "location", "poll", "sending")
+    return not any(b in low for b in blocked)
 
-    with _CHAT_SEND_LOCK:
-        if _aborted():
-            return False, "Cancelled"
-        if not _is_chat_window_active(contact):
-            return False, f"Active window is not a chat window for '{contact}'"
-        sw, sh = pyautogui.size()
-        hdr_ok, hdr_seen = _verify_chat_header_matches(contact, sw, sh)
-        if not hdr_ok:
-            print(f"[WATCH BLOCKED] Refused send to wrong header '{hdr_seen}' (expected '{contact}')", flush=True)
-            return False, f"wrong_header:{hdr_seen}"
-        if not _focus_chat_input(fallback_xy=fallback_xy):
-            return False, "Could not locate chat message input box"
-        if _aborted():
-            return False, "Cancelled"
-        # Re-verify header right before typing in case the user switched chats during focus.
-        hdr_ok2, hdr_seen2 = _verify_chat_header_matches(contact, sw, sh)
-        if not hdr_ok2:
-            print(f"[WATCH BLOCKED] Chat switched to '{hdr_seen2}' before typing (expected '{contact}')", flush=True)
-            return False, f"wrong_header:{hdr_seen2}"
-        _type_unicode_text(clean, interval=min(0.012, 2.5 / max(1, len(clean))))
-        if _aborted():
-            return False, "Cancelled"
-        pyautogui.press("enter")
-        return True, ""
+
+def _find_wa_green_send_button(sw: int, sh: int) -> tuple[int, int] | None:
+    return _wa_mod._find_wa_green_send_button(sys.modules[__name__], sw, sh)
+
+
+def _inspect_chat_preview_ui(sw: int, sh: int) -> tuple[bool, tuple[int, int] | None]:
+    return _wa_mod._inspect_chat_preview_ui(sys.modules[__name__], sw, sh)
+
+
+def _wait_for_chat_attachment_preview(
+    sw: int,
+    sh: int,
+    before_paste: np.ndarray | None,
+    before_green: tuple[int, int] | None,
+    is_video: bool = False,
+    aborted_fn=None,
+) -> tuple[bool, bool]:
+    return _wa_mod._wait_for_chat_attachment_preview(sys.modules[__name__], sw, sh, before_paste, before_green, is_video, aborted_fn)
+
+
+def _submit_chat_attachment_preview(
+    sw: int,
+    sh: int,
+    before_green: tuple[int, int] | None,
+    caption: str = "",
+    aborted_fn=None,
+) -> tuple[bool, str, np.ndarray | None]:
+    return _wa_mod._submit_chat_attachment_preview(sys.modules[__name__], sw, sh, before_green, caption, aborted_fn)
 
 
 def _send_chat_file_reply(
@@ -4426,118 +4577,7 @@ def _send_chat_file_reply(
     my_gen: int | None = None,
     job_key: str = "",
 ) -> tuple[bool, str]:
-    """Find a single unambiguous allowed document and paste/send it to a header-verified chat."""
-    q = str(file_query or "").strip()
-    if not q:
-        return False, "file_query_empty"
-
-    def _aborted() -> bool:
-        if APP_EXIT.is_set():
-            return True
-        if stop_event is not None and stop_event.is_set():
-            return True
-        if my_gen is not None:
-            with _WATCH_LOCK:
-                if job_key:
-                    j = _WATCH_JOBS.get(job_key)
-                    if (j is None) or (j.get("gen") != my_gen):
-                        return True
-                elif _WATCH_GEN != my_gen:
-                    return True
-        return False
-
-    if not file_index.INDEX.is_enabled():
-        return False, "file_index_disabled"
-    res = file_index.INDEX.search(query=q, file_types=file_types or None, limit=5)
-    matches = list(res.get("matches") or [])
-    if not matches:
-        return False, f"file_not_found:{q}"
-    chosen_match = matches[0]
-    if res.get("ambiguous"):
-        ql = q.lower()
-        exact_hits = [m for m in matches if str(m.get("name") or "").lower() == ql]
-        if len(exact_hits) == 1:
-            chosen_match = exact_hits[0]
-        else:
-            stem_hits = [m for m in matches if os.path.splitext(str(m.get("name") or ""))[0].lower() == os.path.splitext(ql)[0]]
-            if len(stem_hits) == 1:
-                chosen_match = stem_hits[0]
-            else:
-                opts = ", ".join(str(m.get("name") or "") for m in matches[:3] if m.get("name"))
-                return False, f"file_ambiguous:{opts}"
-    p, err = file_index.INDEX.validate_path(str(chosen_match.get("path") or ""))
-    if p is None:
-        return False, f"file_blocked:{err}"
-
-    with _CHAT_SEND_LOCK:
-        if _aborted():
-            return False, "Cancelled"
-        if not _is_chat_window_active(contact):
-            return False, f"Active window is not a chat window for '{contact}'"
-        sw, sh = pyautogui.size()
-        hdr_ok, hdr_seen = _verify_chat_header_matches(contact, sw, sh)
-        if not hdr_ok:
-            print(f"[WATCH BLOCKED] Refused file send to wrong header '{hdr_seen}' (expected '{contact}')", flush=True)
-            return False, f"wrong_header:{hdr_seen}"
-        try:
-            _focus_chat_input()
-            time.sleep(0.06)
-        except Exception:
-            pass
-        before_paste = _screen_thumb()
-        paste_res = file_dlg.run_clipboard_action(action="paste", file_query=str(p))
-        if not paste_res.get("ok"):
-            return False, f"paste_failed:{paste_res.get('error') or 'clipboard error'}"
-        preview_wait = 3.5 if p.suffix.lower() in file_index.VIDEO_EXTS else 1.8
-        preview_ready = False
-        deadline_p = time.monotonic() + preview_wait
-        while time.monotonic() < deadline_p:
-            if _aborted():
-                return False, "Cancelled"
-            time.sleep(0.12)
-            after_t = _screen_thumb()
-            if before_paste is not None and after_t is not None and _thumb_changed(before_paste, after_t):
-                preview_ready = True
-                time.sleep(0.25)
-                break
-        if not preview_ready:
-            return False, f"preview_not_ready:{p.name}"
-        if _aborted():
-            return False, "Cancelled"
-        hdr_ok2, hdr_seen2 = _verify_chat_header_matches(contact, sw, sh)
-        if not hdr_ok2:
-            print(f"[WATCH BLOCKED] Chat switched to '{hdr_seen2}' before sending file (expected '{contact}')", flush=True)
-            return False, f"wrong_header:{hdr_seen2}"
-        cap = str(caption or "").strip()
-        if cap:
-            _type_unicode_text(cap, interval=min(0.012, 2.0 / max(1, len(cap))))
-            time.sleep(0.08)
-        before_send_t = after_t
-        pyautogui.press("enter")
-        time.sleep(0.45)
-        try:
-            after_send_t = _screen_thumb()
-        except Exception:
-            after_send_t = None
-        # WhatsApp Desktop 2026 attachment preview sometimes leaves the modal open after Enter — click Send directly!
-        if before_send_t is not None and after_send_t is not None and not _thumb_changed(before_send_t, after_send_t):
-            try:
-                left_b, top_b, right_b, bottom_b = _active_window_box(sw, sh)
-                send_hits = [
-                    h for h in _find_ui_elements_by_name("Send", scope="active", max_depth=30)
-                    if h["cx"] >= left_b + (right_b - left_b) * 0.72
-                    and h["cy"] >= top_b + (bottom_b - top_b) * 0.65
-                    and str(h.get("name") or "").strip().lower().startswith("send")
-                    and h.get("type") in ("Button", "Image", "Text", "Group")
-                ]
-                if send_hits:
-                    send_hits.sort(key=lambda h: (-h["cy"], -h["cx"]))
-                    pyautogui.moveTo(send_hits[0]["cx"], send_hits[0]["cy"], duration=0.03)
-                    pyautogui.click(send_hits[0]["cx"], send_hits[0]["cy"])
-                    time.sleep(0.30)
-            except Exception:
-                pass
-        return True, p.name
+    return _wa_mod._send_chat_file_reply(sys.modules[__name__], file_query, contact, file_types, caption, stop_event, my_gen, job_key)
 
 
 def _sleep_cancelable(
@@ -4589,669 +4629,7 @@ def _watch_chat_worker(
     quiet_hours: str = "",
     job_key: str = "",
 ):
-    global _WATCH_CONTACT, _WATCH_GOAL
-    if stop_event is None:
-        stop_event = threading.Event()
-    if tone:
-        goal = f"{goal} (Tone: {tone})"
-
-    def _is_dead() -> bool:
-        if APP_EXIT.is_set() or stop_event.is_set():
-            return True
-        with _WATCH_LOCK:
-            if job_key:
-                j = _WATCH_JOBS.get(job_key)
-                return (j is None) or (j.get("gen") != my_gen)
-            return _WATCH_GEN != my_gen
-
-    def _sleep(secs: float) -> bool:
-        return _sleep_cancelable(secs, stop_event=stop_event, my_gen=my_gen, job_key=job_key)
-
-    deadline = time.monotonic() + max(1.0, min(60.0, float(max_minutes))) * 60.0
-    max_replies = max(0, int(max_replies or 0))
-    _rep_label = lambda n: f"{n}/{max_replies}" if max_replies > 0 else str(n)
-    poll_seconds = max(0.6, min(5.0, float(poll_seconds)))
-    mem_key = _compact_name(contact) or contact.strip().lower()
-    with _WATCH_LOCK:
-        prev_mem = dict(_WATCH_MEMORY.get(mem_key) or {})
-        if not job_key or len(_WATCH_JOBS) <= 1:
-            _WATCH_GOAL = goal
-    if prev_mem and (time.time() - float(prev_mem.get("updated_ts") or 0.0)) < 1800.0:
-        transcript: list[dict] = list(prev_mem.get("transcript") or [])[-16:]
-        last_incoming_norm = str(prev_mem.get("last_incoming_norm") or "")
-        prev_opening_sent = str(prev_mem.get("opening_sent_text") or "")
-        prev_opening_ts = float(prev_mem.get("opening_sent_ts") or 0.0)
-    else:
-        transcript = []
-        last_incoming_norm = ""
-        prev_opening_sent = ""
-        prev_opening_ts = 0.0
-    replies_sent = 0
-    last_sent_reply_ts = 0.0
-    tried_open_chat = False
-    paused_notice_sent = False
-    did_initial_check = False
-    bg_notice_sent = False
-    was_in_background = False
-    bg_last_switch_ts = 0.0
-    pending_bg_trigger = ""
-    pending_bg_ts = 0.0
-    deferred_notice_logged = False
-    pending_file_options: list[str] = []
-    pending_file_ts = 0.0
-    consecutive_429 = 0
-    recheck_on_fg = False
-    baseline_bg_sig: tuple[str, ...] = ()
-    baseline_row_text: str | None = None
-    try:
-        seen_notif_ids: set[str] = {
-            str(e["id"]) for e in _collect_notification_events() if e.get("id")
-        }
-    except Exception:
-        seen_notif_ids = set()
-
-    def _save_mem(opening_sent: str = ""):
-        with _WATCH_LOCK:
-            rec = dict(_WATCH_MEMORY.get(mem_key) or {})
-            rec["transcript"] = list(transcript[-16:])
-            rec["last_incoming_norm"] = last_incoming_norm
-            rec["updated_ts"] = time.time()
-            if opening_sent:
-                rec["opening_sent_text"] = opening_sent
-                rec["opening_sent_ts"] = time.time()
-            _WATCH_MEMORY[mem_key] = rec
-            snap = dict(_WATCH_MEMORY)
-        if state_store.STATE.is_enabled():
-            state_store.STATE.set_watch_memory(snap)
-
-    _emit_watch_notice(f"Watching {contact}'s chat...")
-    try:
-        if _is_dead():
-            return
-        restore_after_opening = 0
-        restore_pos_after_opening = None
-        if not _is_chat_window_active(contact):
-            bg_init_win = _find_chat_app_window(contact)
-            if bg_init_win is None:
-                run_tool("open_app", {"name": "whatsapp"})
-                wait_end = time.monotonic() + 3.0
-                while time.monotonic() < wait_end and not _is_chat_window_active(contact):
-                    if _sleep(0.25):
-                        return
-            elif opening_message.strip():
-                # Briefly bring WhatsApp up to send the requested opening message, then restore previous window.
-                prev_hwnd = _uia_fg_hwnd()
-                prev_pos = pyautogui.position()
-                try:
-                    _activate_window(bg_init_win)
-                    _sleep(0.35)
-                    # Record restore target to return after startup block below.
-                    restore_after_opening = prev_hwnd
-                    restore_pos_after_opening = prev_pos
-                except Exception:
-                    restore_after_opening = 0
-                    restore_pos_after_opening = None
-
-        def _parse_input_xy(plan_obj: dict) -> tuple[float, float] | None:
-            ix, iy = plan_obj.get("input_x"), plan_obj.get("input_y")
-            if ix is None or iy is None:
-                return None
-            try:
-                return float(ix), float(iy)
-            except Exception:
-                return None
-
-        # Ensure the intended contact's chat header is actually open in Python BEFORE planning or replying.
-        def _header_matches() -> tuple[bool, str]:
-            sw, sh = pyautogui.size()
-            return _verify_chat_header_matches(contact, sw, sh)
-
-        def _try_open_target_chat() -> bool:
-            nonlocal tried_open_chat
-            if tried_open_chat or _is_dead():
-                return False
-            tried_open_chat = True
-            sw, sh = pyautogui.size()
-            # 1. Screen-first: if the target chat is ALREADY visible in the sidebar, click it directly (NO search bar!).
-            try:
-                vis_row, _ = _pick_unique_chat_candidate(contact, sw, sh)
-                if vis_row is not None and not _is_dead():
-                    pyautogui.click(vis_row["cx"], vis_row["cy"])
-                    if _sleep(0.45):
-                        return False
-                    ok_h, _ = _header_matches()
-                    if ok_h:
-                        return True
-            except Exception:
-                pass
-            # 2. Only if not visible on screen, use search bar (ctrl+f) cleanly.
-            try:
-                pyautogui.hotkey("ctrl", "f")
-                if _sleep(0.20):
-                    return False
-                pyautogui.hotkey("ctrl", "a")
-                pyautogui.press("backspace")
-                _type_unicode_text(contact, interval=0.010)
-                if _sleep(0.55):
-                    return False
-                row, _ = _pick_unique_chat_candidate(contact, sw, sh)
-                if row is not None and not _is_dead():
-                    pyautogui.click(row["cx"], row["cy"])
-                    if _sleep(0.45):
-                        return False
-                    ok_h, _ = _header_matches()
-                    if ok_h:
-                        return True
-            except Exception:
-                pass
-            if _is_dead():
-                return False
-            execute_goal_loop(f"Open the chat with '{contact}' (do NOT send any message yet).", max_steps=6)
-            if _is_dead():
-                return False
-            ok_h, _ = _header_matches()
-            return ok_h
-
-        def _execute_watch_action(plan_obj: dict, is_bg: bool = False) -> tuple[bool, bool]:
-            """Handle reply / send_file / done / failed consistently in startup, foreground, and background."""
-            nonlocal last_sent_reply_ts, last_incoming_norm, replies_sent, paused_notice_sent
-            nonlocal pending_bg_trigger, pending_bg_ts, recheck_on_fg, pending_file_options, pending_file_ts
-            act = str(plan_obj.get("action") or "").strip().lower()
-            inc = str(plan_obj.get("incoming_message") or "").strip()
-            rep = str(plan_obj.get("reply_text") or "").strip()
-            fq = str(plan_obj.get("file_query") or "").strip()
-            ft = str(plan_obj.get("file_types") or "").strip()
-            summ = str(plan_obj.get("summary") or "").strip()
-            if act == "done":
-                _emit_watch_notice(summ or f"Done watching {contact}.")
-                return False, True
-            if act == "failed":
-                _emit_watch_notice(summ or f"Watch skipped a turn for {contact} — continuing to monitor.")
-                return False, False
-            if act == "wrong_chat":
-                paused_notice_sent = True
-                return False, False
-            norm_in = _norm_msg(inc)
-            if act == "send_file" and fq:
-                if (norm_in and norm_in == last_incoming_norm) or (time.monotonic() - last_sent_reply_ts) < 3.0:
-                    return False, False
-                ok_f, info_f = _send_chat_file_reply(
-                    file_query=fq,
-                    contact=contact,
-                    file_types=ft,
-                    caption=rep,
-                    stop_event=stop_event,
-                    my_gen=my_gen,
-                    job_key=job_key,
-                )
-                if ok_f:
-                    last_sent_reply_ts = time.monotonic()
-                    if inc:
-                        transcript.append({"from": "them", "text": inc})
-                        last_incoming_norm = norm_in
-                    transcript.append({"from": "me", "text": f"[Sent file: {info_f}] {rep}".strip()})
-                    _save_mem()
-                    pending_file_options = []
-                    pending_file_ts = 0.0
-                    replies_sent += 1
-                    _emit_watch_notice(f"Sent file '{info_f}' to {contact} ({_rep_label(replies_sent)}).")
-                    return True, False
-                if info_f.startswith("wrong_header:"):
-                    paused_notice_sent = True
-                    return False, False
-                if info_f == "Cancelled":
-                    return False, True
-                print(f"[WATCH] send_file skipped for {contact}: {info_f}", flush=True)
-                _emit_watch_notice(f"Could not send file '{fq}' to {contact}: {info_f}")
-                clarify_msg = ""
-                if info_f.startswith("file_ambiguous:"):
-                    opts = [x.strip() for x in info_f.split(":", 1)[1].split(",") if x.strip()]
-                    if opts:
-                        numbered = ", ".join(f"{i + 1}) {nm}" for i, nm in enumerate(opts[:3]))
-                        clarify_msg = f"Multiple files match '{fq}' — which one do you need? {numbered}"
-                elif info_f.startswith("file_not_found:"):
-                    clarify_msg = f"Sorry, I couldn't find '{fq}' right now."
-                if clarify_msg:
-                    ok_c, err_c = _send_chat_reply(
-                        clarify_msg,
-                        contact=contact,
-                        fallback_xy=_parse_input_xy(plan_obj),
-                        stop_event=stop_event,
-                        my_gen=my_gen,
-                        job_key=job_key,
-                    )
-                    if ok_c:
-                        last_sent_reply_ts = time.monotonic()
-                        if inc:
-                            transcript.append({"from": "them", "text": inc})
-                            last_incoming_norm = norm_in
-                        transcript.append({"from": "me", "text": clarify_msg})
-                        _save_mem()
-                        if info_f.startswith("file_ambiguous:"):
-                            pending_file_options = [x.strip() for x in info_f.split(":", 1)[1].split(",") if x.strip()][:3]
-                            pending_file_ts = time.monotonic()
-                        replies_sent += 1
-                        _emit_watch_notice(f"Asked {contact} which file ({_rep_label(replies_sent)}): {clarify_msg}")
-                        return True, False
-                    if err_c.startswith("wrong_header:"):
-                        paused_notice_sent = True
-                    elif err_c == "Cancelled":
-                        return False, True
-                return False, False
-            if act == "reply" and rep:
-                if (norm_in and norm_in == last_incoming_norm) or (time.monotonic() - last_sent_reply_ts) < 3.0:
-                    return False, False
-                ok_s, err_s = _send_chat_reply(
-                    rep,
-                    contact=contact,
-                    fallback_xy=_parse_input_xy(plan_obj),
-                    stop_event=stop_event,
-                    my_gen=my_gen,
-                    job_key=job_key,
-                )
-                if ok_s:
-                    last_sent_reply_ts = time.monotonic()
-                    if inc:
-                        transcript.append({"from": "them", "text": inc})
-                        last_incoming_norm = norm_in
-                    transcript.append({"from": "me", "text": rep})
-                    _save_mem()
-                    replies_sent += 1
-                    _emit_watch_notice(f"Replied to {contact} ({_rep_label(replies_sent)}): {rep}")
-                    return True, False
-                if err_s.startswith("wrong_header:"):
-                    paused_notice_sent = True
-                    return False, False
-                if err_s == "Cancelled":
-                    return False, True
-                if "active window" in err_s.lower():
-                    pending_bg_trigger = "focus_retry"
-                    pending_bg_ts = time.monotonic()
-                    recheck_on_fg = True
-                print(
-                    f"[WATCH] Deferred {'background ' if is_bg else ''}reply for {contact} ({err_s}) — continuing to monitor via notifications.",
-                    flush=True,
-                )
-                return False, False
-            return False, False
-
-        if not _is_dead() and _is_chat_window_active(contact):
-            hdr_ok, _ = _header_matches()
-            if not hdr_ok and not tried_open_chat:
-                hdr_ok = _try_open_target_chat()
-            if _is_dead():
-                return
-
-            if opening_message.strip():
-                op_norm = _norm_msg(opening_message)
-                already_opened_recently = (
-                    prev_opening_sent
-                    and _norm_msg(prev_opening_sent) == op_norm
-                    and (time.monotonic() - prev_opening_ts) < 1800.0
-                )
-                if already_opened_recently:
-                    print(f"[WATCH] Resuming {contact} — skipping duplicate opening message.", flush=True)
-                else:
-                    if not hdr_ok:
-                        _emit_watch_notice(f"Paused: open {contact}'s chat first (wrong chat was open).")
-                        return
-                    ok, err = _send_chat_reply(
-                        opening_message,
-                        contact=contact,
-                        stop_event=stop_event,
-                        my_gen=my_gen,
-                        job_key=job_key,
-                    )
-                    if not ok:
-                        if err == "Cancelled":
-                            return
-                        if "active window" in err.lower():
-                            pending_bg_trigger = "focus_retry"
-                            pending_bg_ts = time.monotonic()
-                            recheck_on_fg = True
-                        print(f"[WATCH] Deferred opening message for {contact} ({err}) — continuing to monitor via notifications.", flush=True)
-                    else:
-                        last_sent_reply_ts = time.monotonic()
-                        transcript.append({"from": "me", "text": opening_message.strip()})
-                        _save_mem(opening_sent=opening_message.strip())
-                        replies_sent += 1
-                        _emit_watch_notice(f"Sent to {contact} ({_rep_label(replies_sent)}): {opening_message.strip()}")
-                        if max_replies > 0 and replies_sent >= max_replies:
-                            _emit_watch_notice(f"Done watching {contact} ({replies_sent} replies).")
-                            return
-                        if _sleep(1.2):
-                            return
-            elif hdr_ok:
-                did_initial_check = True
-                vtext = _collect_chat_thread_lines()
-                try:
-                    init_plan = _fast_plan_watch_reply(contact, goal, stop_condition, transcript, last_incoming_norm, vtext, pending_file_options=(pending_file_options if (time.monotonic() - pending_file_ts) < 600.0 else []))
-                    if init_plan is None:
-                        img = capture_screen_jpeg_b64(max_dim=1152, quality=70, grid=True)
-                        init_plan = _plan_chat_reply(
-                            contact, goal, stop_condition, replies_sent, max_replies,
-                            transcript, img, vtext, _active_window_title(), last_incoming_norm,
-                        )
-                except Exception as e:
-                    print(f"[WATCH] startup check error: {e}", flush=True)
-                    init_plan = {"action": "wait"}
-                if _is_dead():
-                    return
-                did_init_send, should_stop_init = _execute_watch_action(init_plan, is_bg=False)
-                if should_stop_init:
-                    return
-                if did_init_send:
-                    if max_replies > 0 and replies_sent >= max_replies:
-                        _emit_watch_notice(f"Done watching {contact} ({replies_sent}/{max_replies} replies).")
-                        return
-                    if _sleep(1.2):
-                        return
-            else:
-                _emit_watch_notice(f"Watching {contact} — waiting for {contact}'s chat to be open.")
-
-        if restore_after_opening:
-            baseline_thumb = _chat_thread_thumb()
-            baseline_sig = _chat_text_signature(_collect_chat_thread_lines())
-            baseline_bg_sig = baseline_sig
-            _activate_hwnd_safe(restore_after_opening)
-            if restore_pos_after_opening is not None:
-                try:
-                    pyautogui.moveTo(restore_pos_after_opening.x, restore_pos_after_opening.y, duration=0.0)
-                except Exception:
-                    pass
-            restore_after_opening = 0
-            was_in_background = True
-        elif _is_chat_window_active(contact):
-            baseline_thumb = _chat_thread_thumb()
-            baseline_sig = _chat_text_signature(_collect_chat_thread_lines())
-            baseline_bg_sig = baseline_sig
-        else:
-            baseline_thumb = None
-            baseline_sig = ()
-            bg_w0 = _find_chat_app_window(contact)
-            if bg_w0 is not None:
-                baseline_bg_sig = _chat_text_signature(_collect_chat_thread_lines(target_win=bg_w0))
-            was_in_background = True
-            _emit_watch_notice(f"Watching {contact} in background — will briefly switch to WhatsApp to reply, then return.")
-
-        def _handle_background_event(bg_win, trigger_label: str, allow_open_chat: bool = False) -> tuple[bool, bool]:
-            """Focus chat app briefly, verify header, plan & reply/send file, then ALWAYS restore previous window/cursor.
-            Returns (attempted, should_stop). When attempted=False, caller preserves the pending trigger to retry later.
-            """
-            nonlocal baseline_thumb, baseline_sig, baseline_bg_sig, tried_open_chat, bg_last_switch_ts, deferred_notice_logged
-            if GOAL_ACTIVE.is_set() or _is_dead():
-                if not deferred_notice_logged and not _is_dead():
-                    deferred_notice_logged = True
-                    print(f"[WATCH] Deferred background reply for {contact} (goal active).", flush=True)
-                return False, False
-            if not nav.DESKTOP.acquire(timeout=0.35):
-                if not deferred_notice_logged and not _is_dead():
-                    deferred_notice_logged = True
-                    print(f"[WATCH] Deferred background reply for {contact} (desktop busy).", flush=True)
-                return False, False
-            deferred_notice_logged = False
-            prev_hwnd = _uia_fg_hwnd()
-            try:
-                prev_pos = pyautogui.position()
-            except Exception:
-                prev_pos = None
-            replied = False
-            try:
-                bg_last_switch_ts = time.monotonic()
-                print(f"[WATCH] Background trigger ({trigger_label}) — focusing chat to reply to {contact}.", flush=True)
-                _activate_window(bg_win)
-                if _sleep(0.35):
-                    return True, False
-                hdr_bg, _ = _header_matches()
-                if not hdr_bg and allow_open_chat:
-                    tried_open_chat = False
-                    hdr_bg = _try_open_target_chat()
-                if not hdr_bg or _is_dead():
-                    print(f"[WATCH] Background reply skipped — could not verify '{contact}' header.", flush=True)
-                    return True, False
-                curr_lines_bg = _collect_chat_thread_lines()
-                try:
-                    plan_bg = _fast_plan_watch_reply(contact, goal, stop_condition, transcript, last_incoming_norm, curr_lines_bg, pending_file_options=(pending_file_options if (time.monotonic() - pending_file_ts) < 600.0 else []))
-                    if plan_bg is None:
-                        img_bg = capture_screen_jpeg_b64(max_dim=1152, quality=70, grid=True)
-                        plan_bg = _plan_chat_reply(
-                            contact, goal, stop_condition, replies_sent, max_replies,
-                            transcript, img_bg, curr_lines_bg, _active_window_title(), last_incoming_norm,
-                        )
-                except Exception as exc:
-                    print(f"[WATCH] background planner error: {type(exc).__name__}: {exc}", flush=True)
-                    return True, False
-                if _is_dead():
-                    return True, False
-                replied, should_stop = _execute_watch_action(plan_bg, is_bg=True)
-                if replied:
-                    _sleep(0.35)
-                baseline_bg_sig = _chat_text_signature(_collect_chat_thread_lines())
-                baseline_sig = baseline_bg_sig
-                baseline_thumb = _chat_thread_thumb()
-                return True, should_stop
-            finally:
-                if prev_hwnd and prev_hwnd != int(getattr(bg_win, "_hWnd", 0) or 0):
-                    _activate_hwnd_safe(prev_hwnd)
-                if prev_pos is not None:
-                    try:
-                        pyautogui.moveTo(prev_pos.x, prev_pos.y, duration=0.0)
-                    except Exception:
-                        pass
-                nav.DESKTOP.release()
-                if replied:
-                    print(f"[WATCH] Returned focus to previous window after replying to {contact}.", flush=True)
-
-        def _check_new_notification_for_contact() -> bool:
-            nonlocal seen_notif_ids
-            try:
-                ev_list = [e for e in _collect_notification_events() if e.get("id") and e.get("labels")]
-                fresh_evs = [e for e in ev_list if str(e["id"]) not in seen_notif_ids]
-                seen_notif_ids.update(str(e["id"]) for e in ev_list)
-                if len(seen_notif_ids) > 500:
-                    seen_notif_ids = {str(e["id"]) for e in ev_list}
-                for ev in fresh_evs:
-                    ev_labels = [lb for lb in (ev.get("labels") or []) if not _is_wa_call_or_system_text(lb)]
-                    if not ev_labels:
-                        continue
-                    if nav.notification_matches(f"message from {contact}", ev, _semantic_name_score):
-                        return True
-            except Exception:
-                pass
-            return False
-
-        def _check_sidebar_unread_for_contact() -> bool:
-            """Detect new/unread messages for contact in the foreground WhatsApp sidebar (when toast alerts are suppressed)."""
-            nonlocal baseline_row_text
-            try:
-                sw, sh = pyautogui.size()
-                vis_row, _ = _pick_unique_chat_candidate(contact, sw, sh)
-                if vis_row is None:
-                    return False
-                row_txt = " ".join(str(vis_row.get("name") or "").split())
-                if not row_txt:
-                    return False
-                if baseline_row_text is None:
-                    baseline_row_text = row_txt
-                    return "unread" in row_txt.lower()
-                if row_txt != baseline_row_text:
-                    prev_txt = baseline_row_text
-                    baseline_row_text = row_txt
-                    if "unread" in row_txt.lower():
-                        return True
-                    if _norm_msg(row_txt) != _norm_msg(prev_txt):
-                        return True
-            except Exception:
-                pass
-            return False
-
-        while not _is_dead():
-            if time.monotonic() >= deadline:
-                _emit_watch_notice(f"Stopped watching {contact} (time limit reached, {replies_sent} replies).")
-                return
-            if _sleep(poll_seconds):
-                return
-            if not _is_chat_window_active(contact):
-                was_in_background = True
-                if not bg_notice_sent:
-                    bg_notice_sent = True
-                    print(f"[WATCH] Background monitoring active for {contact} (notification-only — zero focus stealing while idle).", flush=True)
-                bg_win = _find_chat_app_window(contact)
-                if bg_win is None:
-                    continue
-                if _check_new_notification_for_contact():
-                    pending_bg_trigger = "notification"
-                    pending_bg_ts = time.monotonic()
-                if pending_bg_trigger and (time.monotonic() - pending_bg_ts) > 120.0:
-                    pending_bg_trigger = ""
-                if pending_bg_trigger and (time.monotonic() - bg_last_switch_ts) >= 4.0:
-                    if quiet_hours and _in_quiet_hours(quiet_hours):
-                        continue
-                    attempted_bg, should_stop = _handle_background_event(bg_win, pending_bg_trigger, allow_open_chat=True)
-                    if attempted_bg:
-                        pending_bg_trigger = ""
-                        deferred_notice_logged = False
-                    if should_stop or (max_replies > 0 and replies_sent >= max_replies):
-                        if not should_stop:
-                            _emit_watch_notice(f"Done watching {contact} ({replies_sent}/{max_replies} replies).")
-                        return
-                continue
-
-            if was_in_background:
-                was_in_background = False
-                bg_notice_sent = False
-                baseline_row_text = None
-                if pending_bg_trigger:
-                    pending_bg_trigger = ""
-                    recheck_on_fg = True
-                else:
-                    baseline_thumb = _chat_thread_thumb()
-                    baseline_sig = _chat_text_signature(_collect_chat_thread_lines())
-                    baseline_bg_sig = baseline_sig
-                print(f"[WATCH] Chat window back in foreground for {contact}.", flush=True)
-
-            hdr_now, hdr_txt = _header_matches()
-            if not hdr_now:
-                with _WATCH_LOCK:
-                    multi_active = len(_WATCH_JOBS) > 1
-                if not paused_notice_sent and not multi_active:
-                    paused_notice_sent = True
-                    _emit_watch_notice(f"Paused watching {contact} — '{hdr_txt or 'another chat'}' is open instead of {contact}.")
-                if _check_new_notification_for_contact():
-                    pending_bg_trigger = "notification_other_chat"
-                    pending_bg_ts = time.monotonic()
-                elif _check_sidebar_unread_for_contact():
-                    pending_bg_trigger = "sidebar_unread"
-                    pending_bg_ts = time.monotonic()
-                if pending_bg_trigger and (time.monotonic() - pending_bg_ts) > 120.0:
-                    pending_bg_trigger = ""
-                if pending_bg_trigger and (time.monotonic() - bg_last_switch_ts) >= 4.0:
-                    if quiet_hours and _in_quiet_hours(quiet_hours):
-                        continue
-                    fg_win = _find_chat_app_window(contact)
-                    if fg_win is not None:
-                        attempted_fg, should_stop = _handle_background_event(fg_win, pending_bg_trigger, allow_open_chat=True)
-                        if attempted_fg:
-                            pending_bg_trigger = ""
-                            deferred_notice_logged = False
-                            baseline_row_text = None
-                        if should_stop or (max_replies > 0 and replies_sent >= max_replies):
-                            if not should_stop:
-                                _emit_watch_notice(f"Done watching {contact} ({replies_sent}/{max_replies} replies).")
-                            return
-                continue
-            if paused_notice_sent:
-                print(f"[WATCH] Resumed watching {contact}.", flush=True)
-            paused_notice_sent = False
-
-            curr_thumb = _chat_thread_thumb()
-            curr_lines = _collect_chat_thread_lines()
-            curr_sig = _chat_text_signature(curr_lines)
-            need_initial_now = (not did_initial_check and not opening_message.strip()) or recheck_on_fg
-            if not need_initial_now and not (_thumb_changed(baseline_thumb, curr_thumb) or (curr_sig and baseline_sig and curr_sig != baseline_sig)):
-                continue
-            recheck_on_fg = False
-
-            if not need_initial_now:
-                if _sleep(0.9):
-                    return
-                if not _is_chat_window_active(contact):
-                    continue
-                hdr_now2, _ = _header_matches()
-                if not hdr_now2:
-                    continue
-                curr_thumb = _chat_thread_thumb()
-                curr_lines = _collect_chat_thread_lines()
-                curr_sig = _chat_text_signature(curr_lines)
-                if not (_thumb_changed(baseline_thumb, curr_thumb) or (curr_sig and baseline_sig and curr_sig != baseline_sig)):
-                    continue
-            else:
-                did_initial_check = True
-
-            try:
-                plan = _fast_plan_watch_reply(contact, goal, stop_condition, transcript, last_incoming_norm, curr_lines, pending_file_options=(pending_file_options if (time.monotonic() - pending_file_ts) < 600.0 else []))
-                if plan is None:
-                    img = capture_screen_jpeg_b64(max_dim=1152, quality=70, grid=True)
-                    plan = _plan_chat_reply(
-                        contact, goal, stop_condition, replies_sent, max_replies,
-                        transcript, img, curr_lines, _active_window_title(), last_incoming_norm,
-                    )
-                consecutive_429 = 0
-            except Exception as e:
-                err_str = str(e)
-                print(f"[WATCH] planner error: {err_str}", flush=True)
-                if "404" in err_str:
-                    print(f"[WATCH] Planner 404 for {contact} — backing off 30s and continuing to monitor.", flush=True)
-                    _sleep(30.0)
-                    continue
-                if "429" in err_str:
-                    consecutive_429 += 1
-                    wait_429 = 10.0 if consecutive_429 == 1 else (15.0 if consecutive_429 == 2 else 30.0)
-                    print(f"[WATCH] Rate-limited (429 #{consecutive_429}) for {contact} — retrying in {int(wait_429)}s.", flush=True)
-                    _sleep(wait_429)
-                    continue
-                _sleep(3.0)
-                continue
-
-            if _is_dead():
-                return
-
-            did_send_fg, should_stop_fg = _execute_watch_action(plan, is_bg=False)
-            if should_stop_fg:
-                return
-            if did_send_fg:
-                if max_replies > 0 and replies_sent >= max_replies:
-                    _emit_watch_notice(f"Done watching {contact} ({replies_sent}/{max_replies} replies).")
-                    return
-                if _sleep(1.2):
-                    return
-            if str(plan.get("action") or "").strip().lower() == "wrong_chat":
-                baseline_thumb = _chat_thread_thumb()
-                baseline_sig = _chat_text_signature(_collect_chat_thread_lines())
-                baseline_bg_sig = baseline_sig
-                continue
-
-            baseline_thumb = _chat_thread_thumb()
-            baseline_sig = _chat_text_signature(_collect_chat_thread_lines())
-            baseline_bg_sig = baseline_sig
-    except Exception as exc:
-        if not _is_dead():
-            _emit_watch_notice(f"Chat watch stopped: {exc}")
-    finally:
-        with _WATCH_LOCK:
-            if job_key and job_key in _WATCH_JOBS and _WATCH_JOBS[job_key]["gen"] == my_gen:
-                _WATCH_JOBS.pop(job_key, None)
-            if _WATCH_JOBS:
-                first_j = next(iter(_WATCH_JOBS.values()))
-                _WATCH_CONTACT = first_j["contact"]
-                _WATCH_GOAL = first_j["goal"]
-                WATCH_ACTIVE.set()
-            elif _WATCH_GEN == my_gen or not job_key:
-                WATCH_ACTIVE.clear()
-                _WATCH_CONTACT = ""
-                _WATCH_GOAL = ""
-                _WATCH_STOP_EVENT = None
-        print(f"[WATCH END] {contact} (gen={my_gen}, replies_sent={replies_sent})", flush=True)
+    return _wa_mod._watch_chat_worker(sys.modules[__name__], contact, goal, stop_condition, opening_message, max_replies, max_minutes, poll_seconds, stop_event, my_gen, tone, quiet_hours, job_key)
 
 
 def start_watch_chat(
@@ -5266,616 +4644,17 @@ def start_watch_chat(
     quiet_hours: str = "",
     replace_all: bool = False,
 ) -> dict:
-    global _WATCH_THREAD, _WATCH_STOP_EVENT, _WATCH_GEN, _WATCH_CONTACT, _WATCH_GOAL
-    job_key = _compact_name(contact) or contact.strip().lower()
-    old_evs: list[threading.Event] = []
-    old_ts: list[threading.Thread] = []
-    with _WATCH_LOCK:
-        # Check if already watching the same contact with the same goal.
-        existing = _WATCH_JOBS.get(job_key)
-        if (
-            not replace_all
-            and existing is not None
-            and existing.get("thread") is not None
-            and existing["thread"].is_alive()
-            and (not goal or _norm_msg(goal) == _norm_msg(existing.get("goal", "")))
-        ):
-            return {
-                "ok": True,
-                "already_watching": True,
-                "contact": existing["contact"],
-                "active_contacts": [j["contact"] for j in _WATCH_JOBS.values()],
-                "note": f"Already actively watching '{existing['contact']}'; continuing seamlessly.",
-            }
-        if replace_all:
-            for j in _WATCH_JOBS.values():
-                old_evs.append(j["stop_event"])
-                if j.get("thread") is not None:
-                    old_ts.append(j["thread"])
-            _WATCH_JOBS.clear()
-            if _WATCH_STOP_EVENT is not None:
-                old_evs.append(_WATCH_STOP_EVENT)
-        elif existing is not None:
-            old_evs.append(existing["stop_event"])
-            if existing.get("thread") is not None:
-                old_ts.append(existing["thread"])
-        _WATCH_GEN += 1
-        my_gen = _WATCH_GEN
-        my_ev = threading.Event()
-        _WATCH_JOBS[job_key] = {
-            "contact": contact,
-            "goal": goal,
-            "tone": str(tone or ""),
-            "quiet_hours": str(quiet_hours or ""),
-            "gen": my_gen,
-            "stop_event": my_ev,
-            "thread": None,
-        }
-        _WATCH_STOP_EVENT = my_ev
-        _WATCH_CONTACT = contact
-        _WATCH_GOAL = goal
-        WATCH_CANCEL.clear()
-        WATCH_ACTIVE.set()
-        active_list = [j["contact"] for j in _WATCH_JOBS.values()]
-    for ev in old_evs:
-        ev.set()
-    for ot in old_ts:
-        if ot.is_alive():
-            ot.join(timeout=1.0)
-    t = threading.Thread(
-        target=_watch_chat_worker,
-        args=(contact, goal, stop_condition, opening_message, max_replies, max_minutes, poll_seconds, my_ev, my_gen, tone, quiet_hours, job_key),
-        name=f"JarvisWatchChat-{my_gen}",
-        daemon=True,
-    )
-    with _WATCH_LOCK:
-        _WATCH_THREAD = t
-        if job_key in _WATCH_JOBS and _WATCH_JOBS[job_key]["gen"] == my_gen:
-            _WATCH_JOBS[job_key]["thread"] = t
-    t.start()
-    return {
-        "ok": True,
-        "status": "watching",
-        "contact": contact,
-        "goal": goal,
-        "tone": tone,
-        "quiet_hours": quiet_hours,
-        "active_contacts": active_list,
-        "max_replies": "unlimited" if int(max_replies or 0) <= 0 else int(max_replies),
-        "max_minutes": max(1.0, min(60.0, float(max_minutes))),
-        "note": f"Monitoring {', '.join(active_list)} in the background (0 API cost while idle). Say 'stop' or click 'Stop Active Task' to end.",
-    }
+    return _wa_mod.start_watch_chat(sys.modules[__name__], contact, goal, stop_condition, opening_message, max_replies, max_minutes, poll_seconds, tone, quiet_hours, replace_all)
 
 
 
-def execute_goal_loop(goal: str, max_steps: int = 12) -> tuple[dict, str | None]:
+def execute_goal_loop(goal: str, max_steps: int | None = None) -> tuple[dict, str | None]:
     with nav.DESKTOP:
         return _execute_goal(goal, max_steps)
 
 
 def _execute_goal(goal, max_steps):
-    import time
-    global _PLANNER_COOLDOWN_UNTIL, _PLANNER_CONSECUTIVE_ERRS
-    if APP_EXIT.is_set():
-        return {"ok": False, "cancelled": True, "goal": goal, "steps_taken": 0, "summary": "Exiting."}, None
-    now_mono = time.monotonic()
-    if now_mono < _PLANNER_COOLDOWN_UNTIL and not nav._model_target(goal):
-        wait_rem = max(1, round(_PLANNER_COOLDOWN_UNTIL - now_mono))
-        return {
-            "ok": False,
-            "planner_unavailable": True,
-            "goal": goal,
-            "steps_taken": 0,
-            "error": f"Planner temporarily in cooldown ({wait_rem}s remaining after recent timeout/overload).",
-            "instruction": (
-                "Do NOT call execute_goal right now. Complete the task directly using click_ui_element, "
-                "list_ui_elements, click_screen, type_text, or press_hotkey."
-            ),
-        }, None
-    max_steps = max(1, min(15, int(max_steps or 12)))
-    GOAL_CANCEL.clear()
-    _clear_goal_steers()
-    GOAL_ACTIVE.set()
-    history: list[dict] = []
-    goal_steers: list[str] = []
-    print(f"\n[GOAL START] {goal} (max {max_steps} steps, planner={PLANNER_MODEL})", flush=True)
-
-    last_img: str | None = None
-    reuse_img: str | None = None
-    taskbar_ui: list[dict] = []
-    last_fail_sig: tuple[str, str] | None = None
-    last_step_unverified = False
-    done_recheck_count = 0
-    MAX_DONE_RECHECKS = 2
-    deep_navigation = False
-    explorer = explore.Explorer(goal)
-    previous_controls = set()
-    attempted = set()
-    route = []
-    route_id = None
-    motion = None
-    try:
-        local_selection = nav.select_model(sys.modules[__name__], goal, max_steps)
-        if local_selection is not None:
-            return local_selection
-        if time.monotonic() < _PLANNER_COOLDOWN_UNTIL:
-            return {"ok": False, "planner_unavailable": True, "summary": "Planner on cooldown."}, None
-        for step in range(1, max_steps + 1):
-            if GOAL_CANCEL.is_set() or APP_EXIT.is_set():
-                return {"ok": False, "cancelled": True, "summary": "Stopped."}, last_img
-
-            t_step0 = time.monotonic()
-            observed_hwnd = _uia_fg_hwnd()
-            active_win = _active_window_title()
-            cdp_dom = cdp.snapshot(max_items=60) if cdp.is_foreground_cdp(active_win) else None
-            if cdp_dom and cdp_dom.get("ok"):
-                img_b64 = reuse_img or capture_screen_jpeg_b64(max_dim=960, quality=65, grid=True, som=False)
-                som_tags = []
-                items = [
-                    {"name": e["label"], "type": e["role"] or e["tag"], "cx": e["x"], "cy": e["y"], "id": e["id"]}
-                    for e in cdp_dom.get("items") or []
-                ]
-            else:
-                cdp_dom = None
-                img_b64 = reuse_img or capture_screen_jpeg_b64(max_dim=960, quality=65, grid=True, som=True)
-                som_tags = get_som_tags_summary()[:45]
-                items = nav.PREP.take(observed_hwnd, active_win) if step == 1 else None
-                if items is None:
-                    items = _collect_ui_elements("active", max_depth=20 if deep_navigation else 14,
-                                                 max_items=250 if deep_navigation else 80)
-            reuse_img = None
-            last_img = img_b64
-            open_wins = sorted({t.strip() for t in pyautogui.getAllTitles() if t and t.strip()})
-            active_ui = [{"name": e["name"], "type": e["type"]} for e in items]
-            names = {(e["name"],e["type"]) for e in active_ui}
-            newly_visible = [e for e in active_ui if (e["name"],e["type"]) not in previous_controls]
-            if step == 1:
-                newly_visible = []
-                route_id = nav.route_key(goal, active_win, names)
-            previous_controls = names
-            if step == 1 and len(active_ui) < 15:
-                taskbar_ui = [{"name": e["name"], "type": e["type"]} for e in _collect_ui_elements("taskbar", max_items=35)]
-            if cdp_dom is not None:
-                visible_text = [cdp_dom["text_excerpt"]] if cdp_dom.get("text_excerpt") else []
-            elif len(active_ui) >= 25 and not deep_navigation:
-                visible_text = []
-            else:
-                try:
-                    visible_text = _collect_screen_text(max_depth=8, max_items=40)
-                except Exception:
-                    visible_text = []
-
-            context = {
-                "step": f"{step}/{max_steps}",
-                "active_window": active_win,
-                "open_windows": open_wins[:25],
-                "visible_text": visible_text,
-                "active_ui_elements": active_ui,
-                "taskbar_ui_elements": taskbar_ui,
-                "tags": som_tags,
-                "newly_visible_controls": newly_visible[:30],
-                "previous_verified_route": nav.ROUTES.get(route_id, ()),
-                "expanded_scan": deep_navigation,
-            }
-            if cdp_dom is not None:
-                context["cdp_dom"] = {
-                    "url": cdp_dom.get("url", ""),
-                    "title": cdp_dom.get("title", ""),
-                    "tab_count": cdp_dom.get("tab_count", 1),
-                    "tabs": cdp_dom.get("tabs", []),
-                    "scroll": cdp_dom.get("scroll", {}),
-                    "items": (cdp_dom.get("items") or [])[:50],
-                    "file_inputs": (cdp_dom.get("file_inputs") or [])[:12],
-                    "text_excerpt": cdp_dom.get("text_excerpt", ""),
-                }
-
-            if deep_navigation:
-                context["exploration"] = explorer.observe(sys.modules[__name__], observed_hwnd, active_win)
-            if motion:
-                x, y, before, prior_names = motion
-                after = _screen_patch(x, y, 150, 110)
-                if before is not None and after is not None and before.shape == after.shape:
-                    if prior_names == names and not _patch_changed(before, after):
-                        context["navigation_hint"] = "Pane unchanged. Try another pane or keyboard navigation in a focused menu."
-                        last_fail_sig = act_sig
-                motion = None
-            new_steers = _drain_goal_steers(force_flush=True)
-            if new_steers:
-                goal_steers.extend(new_steers)
-                del goal_steers[:-6]
-                for s in new_steers:
-                    history.append({"step": step, "action": "user_steering", "note": s})
-                attempted.clear()
-                last_fail_sig = None
-                done_recheck_count = 0
-                deep_navigation = False
-            effective_goal = (
-                f"{goal}\n\n[USER STEERING — HIGHEST PRIORITY, OVERRIDE CONFLICTING EARLIER DETAILS]: "
-                + " | ".join(goal_steers)
-                if goal_steers else goal
-            )
-            if goal_steers:
-                context["user_corrections"] = list(goal_steers)
-            t_scan = time.monotonic() - t_step0
-            t_plan0 = time.monotonic()
-            try:
-                plan = _plan_next_step(effective_goal, img_b64, context, history)
-                _PLANNER_CONSECUTIVE_ERRS = 0
-                _PLANNER_COOLDOWN_UNTIL = 0.0
-            except Exception as e:
-                print(f"[GOAL {step}/{max_steps}] planner error: {e}", flush=True)
-                err_str = str(e)
-                low_err = err_str.lower()
-                if any(tok in low_err for tok in ("429", "404", "500", "502", "503", "504", "service unavailable", "timed out", "cancelled")) or isinstance(e, (TimeoutError, InterruptedError)):
-                    if not isinstance(e, InterruptedError) and "cancelled" not in low_err:
-                        _PLANNER_CONSECUTIVE_ERRS += 1
-                        cd_secs = 10.0 if _PLANNER_CONSECUTIVE_ERRS == 1 else (20.0 if _PLANNER_CONSECUTIVE_ERRS == 2 else 45.0)
-                        _PLANNER_COOLDOWN_UNTIL = time.monotonic() + cd_secs
-                    return {
-                        "ok": False,
-                        "planner_unavailable": True,
-                        "goal": goal,
-                        "steps_taken": step - 1,
-                        "error": err_str,
-                        "instruction": (
-                            "Planner API timed out or is unavailable. Do NOT retry execute_goal right now. "
-                            "Use direct tools like click_ui_element, click_screen, press_hotkey, or focus_window instead."
-                        ),
-                    }, last_img
-                history.append({"step": step, "error": f"planner_error: {e}"})
-                continue
-
-            if GOAL_CANCEL.is_set():
-                return {
-                    "ok": False,
-                    "cancelled": True,
-                    "goal": goal,
-                    "steps_taken": step - 1,
-                    "summary": "Stopped.",
-                    "note": "Do NOT restart or resume this cancelled goal unless the user asks again.",
-                }, last_img
-
-            action = str(plan.get("action") or "").strip()
-            late_steers = _drain_goal_steers(force_flush=True)
-            if late_steers:
-                goal_steers.extend(late_steers)
-                del goal_steers[:-6]
-                attempted.clear()
-                last_fail_sig = None
-                done_recheck_count = 0
-                deep_navigation = False
-                for s in late_steers:
-                    history.append({
-                        "step": step,
-                        "action": "user_steering",
-                        "note": s,
-                        "skipped_stale_action": f"{action}({plan.get('args') or {}})",
-                    })
-                print(f"[GOAL {step}/{max_steps}] Replanning with new user steering (skipped stale {action}).", flush=True)
-                continue
-            action_args = plan.get("args") or {}
-            thought = str(plan.get("thought") or "")
-            summary = str(plan.get("summary") or "")
-            t_plan = time.monotonic() - t_plan0
-            print(f"[GOAL {step}/{max_steps}] (scan={t_scan:.2f}s, plan={t_plan:.2f}s) {thought} -> {action}({action_args})", flush=True)
-
-            if APP_EXIT.is_set():
-                return {"ok":False, "cancelled":True, "summary":"Stopped."}, last_img
-            if (observed_hwnd != _uia_fg_hwnd() or active_win != _active_window_title()):
-                new_win = _active_window_title()
-                print(f"    ↳ skipped: window changed during planning ({active_win!r} -> {new_win!r})", flush=True)
-                history.append({"step": step, "action": "reinspect", "result": {"error": "Window changed during planning."}})
-                continue
-            if action in ("scroll_screen", "hover_screen") and last_fail_sig == (
-                    action, json.dumps(action_args, sort_keys=True, ensure_ascii=False)):
-                action, summary = "failed", "Pane stalled. Try another route."
-            if action in ("click_screen", "click_ui_element", "click_tag"):
-                signature = (observed_hwnd, frozenset(names), tuple(visible_text), action, nav.dump(action_args))
-                if signature in attempted:
-                    action, summary = "failed", "Repeated target in the same view."
-                else:
-                    attempted.add(signature)
-            if action in ("failed", "explore") and step < max_steps and not explore.blocked(plan):
-                explicit = action == "explore"
-                old_target = explorer.target
-                if explicit:
-                    explorer.focus(action_args.get("target"))
-                if not deep_navigation:
-                    deep_navigation = True
-                    if not explicit:
-                        history.append({"step":step, "action":"inspect_navigation", "result":{
-                            "ok":False, "error":summary,
-                            "hint":"Inspect newly listed routes, search, and alternate parents before giving up."}})
-                        continue
-                if "exploration" not in context or (old_target != explorer.target and "id" not in action_args):
-                    explorer.observe(sys.modules[__name__], observed_hwnd, active_win)
-                # Route IDs belong to the view the planner received, never a new scan.
-                route_index = action_args.get("id") if explicit and "exploration" in context else None
-                outcome = explorer.attempt(sys.modules[__name__], observed_hwnd, active_win, route_index)
-                if outcome is not None:
-                    nav.PREP.invalidate()
-                    _invalidate_som_tags()
-                    history.append({"step":step,"action":"explore","result":outcome})
-                    last_fail_sig = None
-                    continue
-                fallback = None
-                if route_index is None:
-                    fallback = explorer.fallback(items, *pyautogui.size())
-                if fallback:
-                    action, action_args = fallback
-                    if action == "click_ui_element":
-                        if action_args["name"] in route:
-                            continue
-                        action_args["_explore_exact"] = True
-                    print(f"[EXPLORE] {action}", flush=True)
-                elif explicit:
-                    history.append({"step":step,"action":"explore","result":{"ok":False,
-                        "hint":"No matching native route. Use screenshot to locate app search, tabs, hover menus, or aim scroll_screen inside a different pane. Do not repeat an empty scan."}})
-                    continue
-            if action == "explore":
-                action = "failed"
-                summary = summary or "Could not verify another path within the remaining steps."
-            if action == "failed":
-                nav.ROUTES.pop(route_id, None)
-            if action == "done":
-                open_popup = _detect_open_confirmation_popup(items)
-                if open_popup is not None and _is_blocking_confirmation_popup(open_popup):
-                    btn_names = [b["name"] for b in (open_popup.get("buttons") or []) if b.get("name")]
-                    btn_hint = f" ({', '.join(btn_names[:4])})" if btn_names else ""
-                    popup_rem = [
-                        f"Complete or resolve the open confirmation dialog '{open_popup['prompt']}'{btn_hint} and verify it closed."
-                    ]
-                    print(f"[GOAL VERIFY] Blocked completion — confirmation popup still open: {open_popup['prompt']}", flush=True)
-                    done_recheck_count += 1
-                    if done_recheck_count <= MAX_DONE_RECHECKS and step < max_steps:
-                        reuse_img = None
-                        history.append({
-                            "step": step,
-                            "action": "verify_completion",
-                            "result": {
-                                "ok": False,
-                                "goal_completed": False,
-                                "confirmation_popup_open": True,
-                                "popup_prompt": open_popup["prompt"],
-                                "popup_buttons": open_popup.get("buttons") or [],
-                                "remaining_steps": popup_rem,
-                                "hint": "A confirmation popup is still open! Do NOT return done — click the exact requested popup option (or fail/ask if ambiguous), then verify it closed.",
-                            },
-                        })
-                        continue
-                    fail_summary = f"Goal not completed — confirmation popup still open: {open_popup['prompt']}"
-                    print(f"[GOAL INCOMPLETE] {fail_summary}\n", flush=True)
-                    return {
-                        "ok": False,
-                        "goal": goal,
-                        "steps_taken": step,
-                        "summary": fail_summary,
-                        "error": fail_summary,
-                        "remaining_steps": popup_rem,
-                        "active_window": active_win,
-                    }, last_img
-
-                verify_img = img_b64
-                verify_context = dict(context)
-                if open_popup is not None:
-                    verify_context["possible_popup"] = open_popup
-                try:
-                    if cdp_dom is not None:
-                        fresh_dom = cdp.snapshot(max_items=60)
-                        if fresh_dom and fresh_dom.get("ok"):
-                            verify_context["cdp_dom"] = {
-                                "url": fresh_dom.get("url", ""),
-                                "title": fresh_dom.get("title", ""),
-                                "tab_count": fresh_dom.get("tab_count", 1),
-                                "tabs": fresh_dom.get("tabs", []),
-                                "scroll": fresh_dom.get("scroll", {}),
-                                "items": (fresh_dom.get("items") or [])[:50],
-                                "file_inputs": (fresh_dom.get("file_inputs") or [])[:12],
-                                "text_excerpt": fresh_dom.get("text_excerpt", ""),
-                            }
-                    fresh_verify_img = capture_screen_jpeg_b64(max_dim=960, quality=65, grid=True, som=False)
-                    if fresh_verify_img:
-                        verify_img = fresh_verify_img
-                        last_img = fresh_verify_img
-                except Exception:
-                    pass
-                nav.LOCAL.last_verify = None
-                try:
-                    proof = nav.check_final(sys.modules[__name__], effective_goal, verify_img, verify_context, plan)
-                finally:
-                    verdict = getattr(nav.LOCAL, "last_verify", None)
-                    nav.LOCAL.last_verify = None
-                if GOAL_CANCEL.is_set() or APP_EXIT.is_set():
-                    return {"ok": False, "cancelled": True, "summary": "Stopped."}, last_img
-                verify_steers = _drain_goal_steers(force_flush=True)
-                if verify_steers:
-                    goal_steers.extend(verify_steers)
-                    del goal_steers[:-6]
-                    attempted.clear()
-                    last_fail_sig = None
-                    done_recheck_count = 0
-                    deep_navigation = False
-                    reuse_img = None
-                    for s in verify_steers:
-                        history.append({"step": step, "action": "user_steering", "note": s})
-                    if step < max_steps:
-                        print(f"[GOAL VERIFY] Paused completion — new user steering arrived.", flush=True)
-                        continue
-                    fail_summary = "Goal not finished — new user steering arrived: " + " | ".join(verify_steers)
-                    print(f"[GOAL INCOMPLETE] {fail_summary}\n", flush=True)
-                    return {
-                        "ok": False,
-                        "goal": goal,
-                        "steps_taken": step,
-                        "summary": fail_summary,
-                        "error": fail_summary,
-                        "remaining_steps": list(verify_steers),
-                        "active_window": _active_window_title(),
-                    }, last_img
-                win_changed = (observed_hwnd != _uia_fg_hwnd() or active_win != _active_window_title())
-                remaining_steps = list(verdict.get("remaining_steps") or []) if isinstance(verdict, dict) else []
-                verify_reason = str(verdict.get("reason") or "") if isinstance(verdict, dict) else ""
-                if not proof or remaining_steps or win_changed:
-                    if win_changed and not verify_reason:
-                        verify_reason = "Active window changed during final verification."
-                    if remaining_steps:
-                        print(f"[GOAL VERIFY] Incomplete — remaining steps: {remaining_steps}", flush=True)
-                    else:
-                        print(f"[GOAL VERIFY] Incomplete — {verify_reason or 'final state unconfirmed.'}", flush=True)
-                    done_recheck_count += 1
-                    if done_recheck_count <= MAX_DONE_RECHECKS and step < max_steps:
-                        reuse_img = None
-                        history.append({
-                            "step": step,
-                            "action": "verify_completion",
-                            "result": {
-                                "ok": False,
-                                "goal_completed": False,
-                                "remaining_steps": remaining_steps,
-                                "reason": verify_reason or "Final state unconfirmed.",
-                                "hint": (
-                                    "Goal is NOT complete yet — execute the remaining_steps above before calling done again; never repeat already-completed actions."
-                                    if remaining_steps
-                                    else "Final state unconfirmed. Inspect fresh view for any missing steps or unverified outcomes, never repeat completed actions."
-                                ),
-                            },
-                        })
-                        continue
-                    rem_msg = "; ".join(remaining_steps[:4])
-                    fail_summary = (
-                        f"Goal not fully completed — remaining steps: {rem_msg}"
-                        if rem_msg
-                        else (verify_reason or "Could not verify the final outcome.")
-                    )
-                    print(f"[GOAL INCOMPLETE] {fail_summary}\n", flush=True)
-                    return {
-                        "ok": False,
-                        "goal": goal,
-                        "steps_taken": step,
-                        "summary": fail_summary,
-                        "error": fail_summary,
-                        "remaining_steps": remaining_steps,
-                        "active_window": _active_window_title(),
-                    }, last_img
-                print(f"[GOAL VERIFY] Verified complete — {proof}", flush=True)
-                nav.remember(route_id, route)
-                print(f"[GOAL DONE] {summary or proof}\n", flush=True)
-                return {
-                    "ok": True,
-                    "goal": goal,
-                    "steps_taken": step - 1,
-                    "summary": proof, "evidence": proof,
-                    "verified": True,
-                    "active_window": active_win,
-                }, last_img
-
-            if action == "failed":
-                print(f"[GOAL FAILED] {summary}\n", flush=True)
-                msg_fail = summary or "Couldn't finish that."
-                return {
-                    "ok": False,
-                    "goal": goal,
-                    "steps_taken": step - 1,
-                    "error": msg_fail,
-                    "summary": msg_fail,
-                    "active_window": active_win,
-                }, last_img
-
-            if action == "wait":
-                secs = max(0.25, min(4.0, float(action_args.get("seconds") or 1.5)))
-                w_base = _screen_thumb_gray()
-                w_res, w_img = _wait_for_screen_settle(
-                    max_seconds=secs,
-                    min_wait=0.12,
-                    poll_interval=0.14,
-                    require_change_from=w_base,
-                    grid=True,
-                    cancel_event=GOAL_CANCEL,
-                )
-                if w_img:
-                    last_img = w_img
-                    reuse_img = w_img
-                last_step_unverified = False
-                done_recheck_count = 0
-                history.append({"step": step, "thought": thought, "action": action, "result": w_res})
-                print(f"    ↳ smart-wait: settled={w_res.get('settled')} waited={w_res.get('waited')}s changed={w_res.get('changed')}", flush=True)
-                continue
-
-            if action in ("click_ui_element", "click_tag", "focus_window", "open_app", "manage_tabs", "type_text", "press_hotkey", "hover_screen", "scroll_screen", "click_screen", "read_image_text", "cdp_open", "cdp_snapshot", "cdp_click", "cdp_type", "cdp_select", "cdp_scroll", "cdp_navigate", "upload_file", "wait_for_screen"):
-                act_sig = (action, json.dumps(action_args, sort_keys=True, ensure_ascii=False))
-                if last_fail_sig is not None and act_sig == last_fail_sig:
-                    history.append({
-                        "step": step,
-                        "thought": thought,
-                        "action": action,
-                        "args": action_args,
-                        "result": {
-                            "ok": False,
-                            "loop_blocked": True,
-                            "error": "Blocked repeating the exact same failing/no-change action. Choose a different strategy (click_tag, hotkey, focus_window, open_app, or click_screen).",
-                        },
-                    })
-                    print(f"    ↳ blocked duplicate failing action: {action}({action_args})", flush=True)
-                    continue
-                try:
-                    if action == "scroll_screen" and ("x" not in action_args or "y" not in action_args):
-                        action_args = {**action_args, "x": action_args.get("x", 500), "y": action_args.get("y", 500)}
-                    if action in ("scroll_screen", "hover_screen"):
-                        x, y, _, _ = _resolve_screen_xy(float(action_args["x"]), float(action_args["y"]))
-                        motion = (x, y, _screen_patch(x, y, 150, 110), names)
-                    nav.LOCAL.next_frame = step < max_steps
-                    nav.LOCAL.observed = observed_hwnd
-                    t_act0 = time.monotonic()
-                    try:
-                        res, after_img = run_tool(action, action_args)
-                    finally:
-                        t_act = time.monotonic() - t_act0
-                        nav.LOCAL.next_frame = False
-                        nav.LOCAL.observed = None
-                    if action == "click_ui_element" and res.get("ok") and res.get("screen_changed") is not False:
-                        label = str(res.get("clicked") or "")
-                        if label and len(label) <= 80 and (label, res.get("type")) in names:
-                            route.append(label)
-                    if after_img:
-                        last_img = after_img
-                        reuse_img = after_img
-                    compact = {k: v for k, v in res.items() if k not in ("verify", "tags", "elements", "matches", "available_elements")}
-                    failed_or_flat = (
-                        res.get("ok") is False
-                        or (
-                            res.get("screen_changed") is False
-                            and res.get("type") not in ("Edit", "ComboBox")
-                            and action not in ("wait_for_screen",)
-                        )
-                    )
-                    if failed_or_flat and action in ("click_ui_element", "click_tag", "click_screen", "scroll_screen", "hover_screen"):
-                        deep_navigation = True
-                        if action == "click_ui_element":
-                            explorer.focus(action_args.get("name"))
-                    last_step_unverified = failed_or_flat
-                    if not failed_or_flat:
-                        done_recheck_count = 0
-                    last_fail_sig = act_sig if failed_or_flat else None
-                    history.append({"step": step, "thought": thought, "action": action, "args": action_args, "result": compact})
-                    print(f"    ↳ act={t_act:.2f}s result: {compact}", flush=True)
-                except Exception as e:
-                    last_step_unverified = True
-                    last_fail_sig = act_sig
-                    history.append({"step": step, "thought": thought, "action": action, "args": action_args, "result": {"ok": False, "error": str(e)}})
-            else:
-                history.append({"step": step, "thought": thought, "action": action, "result": {"ok": False, "error": f"Unsupported action '{action}'"}})
-
-        return {
-            "ok": False,
-            "goal": goal,
-            "steps_taken": max_steps,
-            "summary": f"Stopped after {max_steps} steps.",
-            "active_window": _active_window_title(),
-            "history": history[-4:],
-        }, last_img
-    finally:
-        _clear_goal_steers()
-        GOAL_ACTIVE.clear()
+    return _planner_mod._execute_goal(sys.modules[__name__], goal, max_steps)
 
 
 def _type_unicode_text(text: str, interval: float = 0.012):
@@ -6161,151 +4940,15 @@ _APP_PROC_ALIASES = {
 
 
 def _window_class_and_exe(hwnd: int) -> tuple[str, str]:
-    """Return (Win32 class name, executable filename lowercase) for a window handle."""
-    cls_name = ""
-    exe_name = ""
-    if not hwnd:
-        return cls_name, exe_name
-    try:
-        from ctypes import wintypes as wt
-
-        u32 = ctypes.windll.user32
-        k32 = ctypes.windll.kernel32
-        u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-        u32.GetClassNameW.restype = ctypes.c_int
-        u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-        u32.GetWindowThreadProcessId.restype = wt.DWORD
-        k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-        k32.OpenProcess.restype = wt.HANDLE
-        k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
-        k32.QueryFullProcessImageNameW.restype = wt.BOOL
-        k32.CloseHandle.argtypes = [wt.HANDLE]
-        k32.CloseHandle.restype = wt.BOOL
-
-        cls_buf = ctypes.create_unicode_buffer(128)
-        u32.GetClassNameW(hwnd, cls_buf, 128)
-        cls_name = cls_buf.value
-        pid = wt.DWORD()
-        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value:
-            hproc = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if hproc:
-                try:
-                    buf = ctypes.create_unicode_buffer(512)
-                    sz = wt.DWORD(512)
-                    if k32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(sz)):
-                        exe_name = buf.value.rsplit("\\", 1)[-1].lower()
-                finally:
-                    k32.CloseHandle(hproc)
-    except Exception:
-        pass
-    return cls_name, exe_name
+    return _win_mod._window_class_and_exe(sys.modules[__name__], hwnd)
 
 
 def _matching_windows(needle: str, exclude_browsers: bool = False) -> list:
-    """Return visible open windows matching needle by title, File Explorer class, or executable name."""
-    f_needle = _fold_ascii(" ".join(needle.strip().split()))
-    if not f_needle:
-        return []
-    compact_needle = "".join(ch for ch in f_needle if ch.isalnum()) if (" " not in f_needle and len(f_needle) >= 5) else ""
-    alias_exes = _APP_PROC_ALIASES.get(f_needle, ())
-    wants_explorer = f_needle in ("file explorer", "explorer", "files", "this pc", "my computer")
-    fg_hwnd = ctypes.windll.user32.GetForegroundWindow()
-    hits = []
-    for w in pyautogui.getAllWindows():
-        try:
-            if not w.title or not getattr(w, "visible", True):
-                continue
-            is_min = bool(getattr(w, "isMinimized", False))
-            ww = int(getattr(w, "width", 0) or 0)
-            wh = int(getattr(w, "height", 0) or 0)
-        except Exception:
-            continue
-        if not is_min and (ww <= 4 or wh <= 4):
-            continue
-        f_title = _fold_ascii(w.title.strip())
-        if f_title in ("jarvis", "jarviscaption") and f_needle not in ("jarvis", "jarviscaption"):
-            continue
-        hwnd = int(getattr(w, "_hWnd", 0) or 0)
-        cls_name, exe_name = _window_class_and_exe(hwnd) if hwnd else ("", "")
-        if cls_name in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
-            continue
-        is_browser_win = any(b in f_title for b in ("chrome", "edge", "firefox", "brave", "coc coc")) or exe_name in (
-            "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"
-        )
-        if exclude_browsers and is_browser_win:
-            continue
-
-        title_match = f_needle in f_title or (
-            compact_needle and compact_needle in "".join(ch for ch in f_title if ch.isalnum())
-        )
-        explorer_match = wants_explorer and cls_name in ("CabinetWClass", "ExploreWClass")
-        exe_match = False
-        if not title_match and exe_name:
-            if alias_exes and exe_name in alias_exes:
-                if exe_name == "explorer.exe":
-                    exe_match = cls_name in ("CabinetWClass", "ExploreWClass")
-                elif exe_name == "applicationframehost.exe":
-                    exe_match = f_needle in f_title
-                else:
-                    exe_match = True
-            elif len(f_needle) >= 4 and f_needle in exe_name.removesuffix(".exe"):
-                exe_match = True
-
-        if not (title_match or explorer_match or exe_match):
-            continue
-        query_is_browser = any(b in f_needle for b in ("chrome", "edge", "firefox", "brave", "coc coc", "cococ", "browser"))
-        rank = (
-            0 if (not query_is_browser and not is_browser_win) else 1,
-            0 if title_match else (1 if explorer_match else 2),
-            0 if (is_min or (ww > 80 and wh > 60)) else 1,
-            0 if (hwnd and hwnd == fg_hwnd) else 1,
-            -(max(0, ww) * max(0, wh)),
-        )
-        hits.append((rank, w))
-    hits.sort(key=lambda item: item[0])
-    return [w for _, w in hits]
+    return _win_mod._matching_windows(sys.modules[__name__], needle, exclude_browsers)
 
 
 def _activate_window(win) -> None:
-    """Restore if minimized and reliably bring a PyGetWindow window to the Windows foreground."""
-    try:
-        if getattr(win, "isMinimized", False):
-            win.restore()
-    except Exception:
-        pass
-    try:
-        win.activate()
-    except Exception:
-        pass
-    hwnd = getattr(win, "_hWnd", None)
-    if isinstance(hwnd, int) and hwnd > 0:
-        try:
-            u32 = ctypes.windll.user32
-            if u32.IsIconic(hwnd):
-                u32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            fg = u32.GetForegroundWindow()
-            if fg and fg != hwnd:
-                k32 = ctypes.windll.kernel32
-                cur_tid = k32.GetCurrentThreadId()
-                fg_tid = u32.GetWindowThreadProcessId(fg, None)
-                if fg_tid and fg_tid != cur_tid:
-                    u32.AttachThreadInput(fg_tid, cur_tid, True)
-                    try:
-                        u32.BringWindowToTop(hwnd)
-                        u32.SetForegroundWindow(hwnd)
-                    finally:
-                        u32.AttachThreadInput(fg_tid, cur_tid, False)
-                else:
-                    u32.BringWindowToTop(hwnd)
-                    u32.SetForegroundWindow(hwnd)
-            else:
-                u32.BringWindowToTop(hwnd)
-                u32.SetForegroundWindow(hwnd)
-            if u32.GetForegroundWindow() != hwnd and hasattr(u32, "SwitchToThisWindow"):
-                u32.SwitchToThisWindow(hwnd, True)
-        except Exception:
-            pass
+    return _win_mod._activate_window(sys.modules[__name__], win)
 
 
 _EARLY_SAFE_SHELLS = frozenset({"powershell", "cmd", "terminal", "command prompt", "windows terminal"})
@@ -6346,51 +4989,12 @@ def _normalize_early_text(raw: str) -> str:
     return text
 
 
-def _local_instant_command(fragments: list[str]) -> tuple[str, dict, str] | None:
-    """Match unambiguous, non-destructive commands for zero-LLM local execution."""
-    text = _normalize_early_text(" ".join(fragments))
-    m = _re.match(
-        r"^(?:(?:hey )?jarvis,? )?(?:(?:can|could|would) you )?(?:please )?"
-        r"(volume up|increase volume|raise volume|turn up volume|louder|"
-        r"volume down|decrease volume|lower volume|turn down volume|quieter|"
-        r"go back|previous page|"
-        r"reopen tab|reopen previous tab|reopen closed tab|"
-        r"scroll down|scroll up)[.!?]?$",
-        text,
-    )
-    if not m:
-        return None
-    phrase = m.group(1)
-    if phrase in ("volume up", "increase volume", "raise volume", "turn up volume", "louder"):
-        return "press_hotkey", {"keys": ["volumeup"], "repeat": 5}, "vol_up"
-    if phrase in ("volume down", "decrease volume", "lower volume", "turn down volume", "quieter"):
-        return "press_hotkey", {"keys": ["volumedown"], "repeat": 5}, "vol_down"
-    if phrase in ("go back", "previous page"):
-        return "press_hotkey", {"keys": ["alt", "left"]}, "go_back"
-    if phrase in ("reopen tab", "reopen previous tab", "reopen closed tab"):
-        return "press_hotkey", {"keys": ["ctrl", "shift", "t"]}, "reopen_tab"
-    if phrase == "scroll down":
-        return "scroll_screen", {"direction": "vertical", "amount": -240}, "scroll_down"
-    if phrase == "scroll up":
-        return "scroll_screen", {"direction": "vertical", "amount": 240}, "scroll_up"
-    return None
+def _local_instant_command(fragments: list[str], include_open: bool = False) -> tuple[str, dict, str] | None:
+    return _win_mod._local_instant_command(sys.modules[__name__], fragments, include_open)
 
 
 def _instant_action_key(name: str, args: dict) -> str:
-    if name == "press_hotkey":
-        keys = tuple(KEY_ALIASES.get(str(k).lower().strip(), str(k).lower().strip()) for k in (args.get("keys") or []))
-        if keys == ("volumeup",):
-            return "vol_up"
-        if keys == ("volumedown",):
-            return "vol_down"
-        if keys == ("alt", "left"):
-            return "go_back"
-        if keys == ("ctrl", "shift", "t"):
-            return "reopen_tab"
-    elif name == "scroll_screen":
-        amt = float(args.get("amount") or -120)
-        return "scroll_down" if amt < 0 else "scroll_up"
-    return ""
+    return _win_mod._instant_action_key(sys.modules[__name__], name, args)
 
 
 def _early_app_match(fragments: list[str]) -> tuple[str, bool]:
@@ -6427,190 +5031,24 @@ def _desktop_idle_for_focus() -> bool:
     return elapsed >= 200 and not any(user.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 91, 92))
 
 
+def _is_app_pwa_window(win, f_name: str, exe_name: str) -> bool:
+    return _win_mod._is_app_pwa_window(sys.modules[__name__], win, f_name, exe_name)
+
+
 def _early_candidates(app):
-    """Verify executable identity, including apps hosted by ApplicationFrameHost."""
-    accepted = _APP_PROC_ALIASES[app]
-    candidates = []
-    for win in _matching_windows(app):
-        hwnd = getattr(win, "_hWnd", 0)
-        cls, exe = _window_class_and_exe(hwnd)
-        if not hwnd or exe not in accepted:
-            continue
-        if exe == "applicationframehost.exe":
-            from ctypes import wintypes as wt
-            children = set()
-
-            @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-            def collect(child, unused):
-                children.add(_window_class_and_exe(child)[1])
-                return True
-
-            ctypes.windll.user32.EnumChildWindows(hwnd, collect, 0)
-            if not (children.intersection(accepted) - {"applicationframehost.exe", "msedgewebview2.exe"}):
-                continue
-        elif exe in ("msedgewebview2.exe", "wwahost.exe", "codex.exe"):
-            continue
-        if exe == "explorer.exe" and cls not in ("CabinetWClass", "ExploreWClass"):
-            continue
-        candidates.append(win)
-    return candidates
+    return _win_mod._early_candidates(sys.modules[__name__], app)
 
 
 def _early_launch(app, original, stop):
-    """Start only known desktop apps, never a command line derived from speech."""
-    if app in _EARLY_SAFE_SHELLS:
-        return 0
-    system = pathlib.Path(os.environ["SystemRoot"]) / "System32"
-    builtins = {
-        "notepad": "notepad.exe",
-        "paint": "mspaint.exe",
-        "calculator": "calc.exe",
-        "calc": "calc.exe",
-        "task manager": "Taskmgr.exe",
-        "taskmgr": "Taskmgr.exe",
-    }
-    packages = {
-        "whatsapp": "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
-        "spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
-        "netflix": "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix.App",
-        "prime video": "AmazonVideo.PrimeVideo_pwbj9vvecjh7j!PWA",
-        "chatgpt": "OpenAI.Codex_2p2nqsd0c76g0!App",
-        "discord": "com.squirrel.Discord.Discord",
-    }
-    use_settings_uri = False
-    if app in builtins:
-        exe = system / builtins[app]
-        if not exe.is_file():
-            exe = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WindowsApps" / builtins[app]
-        cmd = [str(exe)]
-    elif app == "settings":
-        use_settings_uri = True
-        cmd = []
-    elif app in packages:
-        cmd = [str(system.parent / "explorer.exe"), "shell:AppsFolder\\" + packages[app]]
-    elif app in _EARLY_START_APP_ALLOWLIST:
-        lookup_name = "visual studio code" if app in ("vscode", "code", "vs code", "visual studio code") else app
-        found = _find_start_app(lookup_name, strict_exact=True, native_only=True)
-        if not found:
-            return 0
-        cmd = [str(system.parent / "explorer.exe"), "shell:AppsFolder\\" + found[1]]
-    else:
-        exe = _find_browser_exe(_browser_key_for_name(app))
-        if not exe:
-            return 0
-        cmd = [exe]
-    if stop.is_set() or APP_EXIT.is_set():
-        return 0
-    if use_settings_uri:
-        os.startfile("ms-settings:")
-    else:
-        subprocess.Popen(cmd)
-    nav.PREP.invalidate()
-    accepted = set(_APP_PROC_ALIASES.get(app) or ())
-    if packages.get(app, "").startswith("OpenAI.Codex_") or (accepted and not (accepted - _EARLY_NON_VERIFIABLE_EXES)):
-        return 0
-    deadline = time.monotonic() + 1.5
-    tried = set()
-    while not APP_EXIT.is_set() and time.monotonic() < deadline:
-        candidates = _early_candidates(app)
-        if len(candidates) == 1:
-            win = candidates[0]
-            if (win._hWnd not in tried and _uia_fg_hwnd() == original
-                    and not stop.is_set() and _desktop_idle_for_focus()):
-                tried.add(win._hWnd)
-                _activate_window(win)
-            if _uia_fg_hwnd() == win._hWnd:
-                return win._hWnd
-        time.sleep(.08)
-    return 0
+    return _win_mod._early_launch(sys.modules[__name__], app, original, stop)
 
 
 def _early_open_site(site: str, original: int, stop: threading.Event) -> int:
-    """Open an allowlisted website key in the active/preferred browser while speaking."""
-    url = ALLOWED_URLS.get(site)
-    if not url or stop.is_set() or APP_EXIT.is_set():
-        return 0
-    browser_exe = ""
-    target_hwnd = 0
-    pref_win = _find_target_browser_window()
-    if pref_win is not None:
-        target_hwnd = int(getattr(pref_win, "_hWnd", 0) or 0)
-        _, exe_name = _window_class_and_exe(target_hwnd) if target_hwnd else ("", "")
-        b_key = _browser_key_for_name(
-            {"chrome.exe": "chrome", "msedge.exe": "edge", "brave.exe": "brave",
-             "firefox.exe": "firefox", "browser.exe": "coc coc"}.get(exe_name, "")
-        )
-        if b_key:
-            browser_exe = _find_browser_exe(b_key) or ""
-    if not browser_exe and _PREFERRED_BROWSER:
-        browser_exe = _find_browser_exe(_PREFERRED_BROWSER) or ""
-    if not browser_exe:
-        for _, canonical, _ in _BROWSER_SPECS:
-            cand = _find_browser_exe(canonical)
-            if cand:
-                browser_exe = cand
-                break
-    if stop.is_set() or APP_EXIT.is_set() or original != _uia_fg_hwnd() or not _desktop_idle_for_focus():
-        return 0
-    if browser_exe:
-        subprocess.Popen([browser_exe, url])
-    else:
-        os.startfile(url)
-    global _EARLY_LAST_SITE
-    _EARLY_LAST_SITE = (site, time.monotonic())
-    nav.PREP.invalidate()
-    if pref_win is not None and target_hwnd and original != target_hwnd:
-        _activate_window(pref_win)
-    return target_hwnd if target_hwnd and _uia_fg_hwnd() == target_hwnd else 0
+    return _win_mod._early_open_site(sys.modules[__name__], site, original, stop)
 
 
 def _early_focus(app: str, original: int, stop: threading.Event, launch=False) -> int:
-    """Focus a unique window, start a known app, or open an allowlisted site."""
-    if not original or stop.is_set() or not nav.DESKTOP.acquire(blocking=False):
-        return 0
-    try:
-        if GOAL_ACTIVE.is_set() or APP_EXIT.is_set() or not _desktop_idle_for_focus():
-            return 0
-        if app in _EARLY_SITES:
-            if not launch or original != _uia_fg_hwnd():
-                return 0
-            return _early_open_site(app, original, stop)
-        candidates = _early_candidates(app)
-        if (stop.is_set() or GOAL_ACTIVE.is_set() or APP_EXIT.is_set()
-                or original != _uia_fg_hwnd() or not _desktop_idle_for_focus()):
-            return 0
-        if not candidates and launch:
-            return _early_launch(app, original, stop)
-        if len(candidates) > 1 and (b_key := _browser_key_for_name(app)):
-            b_tokens = {
-                "google chrome": ("google chrome", "chrome"),
-                "microsoft edge": ("microsoft edge", "edge"),
-                "brave": ("brave",),
-                "mozilla firefox": ("mozilla firefox", "firefox"),
-                "coc coc": ("coc coc",),
-            }.get(b_key, ())
-            titled = [
-                w for w in candidates
-                if isinstance(getattr(w, "title", None), str)
-                and any(tok in _fold_ascii(w.title) for tok in b_tokens)
-            ]
-            if titled:
-                candidates = [titled[0]]
-        if len(candidates) != 1:
-            return 0
-        target = candidates[0]
-        if original != target._hWnd:
-            _activate_window(target)
-            nav.PREP.invalidate()
-            deadline = time.monotonic() + 0.15
-            while _uia_fg_hwnd() != target._hWnd and time.monotonic() < deadline and not stop.is_set():
-                time.sleep(0.03)
-        return target._hWnd if _uia_fg_hwnd() == target._hWnd else 0
-    except Exception:
-        # Optional optimization. Leave the complete command to the normal path.
-        return 0
-    finally:
-        nav.DESKTOP.release()
+    return _win_mod._early_focus(sys.modules[__name__], app, original, stop, launch)
 
 
 def _all_browser_windows() -> list:
@@ -6663,89 +5101,7 @@ def _find_target_browser_window():
 
 
 def _get_browser_tabs(win) -> list[dict]:
-    """Read open browser TabItem elements via Windows UIA, identifying active vs inactive tabs."""
-    tabs: list[dict] = []
-    hwnd = getattr(win, "_hWnd", None)
-    if not hwnd:
-        return tabs
-    page_title = win.title or ""
-    for suffix in (" - Google Chrome", " - Cốc Cốc", " - Coc Coc", " - Microsoft Edge", " - Brave", " - Mozilla Firefox"):
-        if _fold_ascii(page_title).endswith(_fold_ascii(suffix)):
-            page_title = page_title[: -len(suffix)].strip()
-            break
-    f_page = _fold_ascii(page_title)
-
-    with auto.UIAutomationInitializerInThread():
-        ctrl = auto.ControlFromHandle(hwnd)
-        if not ctrl or not ctrl.Exists(0, 0):
-            return tabs
-        doc_bounds = None
-        doc = _browser_document_root(ctrl)
-        if doc is not None:
-            try:
-                rc_doc = doc.BoundingRectangle
-                if rc_doc and rc_doc.width() > 50 and rc_doc.height() > 50:
-                    doc_bounds = (rc_doc.left, rc_doc.top, rc_doc.right, rc_doc.bottom)
-            except Exception:
-                pass
-        raw_el = getattr(ctrl, "Element", None)
-        if raw_el is None:
-            return tabs
-        try:
-            import uiautomation.uiautomation as _u
-
-            uia = _u._AutomationClient.instance().IUIAutomation
-            cond = uia.CreatePropertyCondition(_u.PropertyId.ControlTypeProperty, _u.ControlType.TabItemControl)
-            cr = uia.CreateCacheRequest()
-            cr.AddProperty(_u.PropertyId.NameProperty)
-            cr.AddProperty(_u.PropertyId.BoundingRectangleProperty)
-            cr.AddProperty(_u.PropertyId.IsOffscreenProperty)
-            cr.AddProperty(_u.PropertyId.SelectionItemIsSelectedProperty)
-            arr = raw_el.FindAllBuildCache(4, cond, cr)
-            if not arr:
-                return tabs
-            win_top = getattr(win, "top", 0) or 0
-            seen = set()
-            for i in range(arr.Length):
-                el = arr.GetElement(i)
-                if el.CachedIsOffscreen:
-                    continue
-                rc = el.CachedBoundingRectangle
-                if not rc or (rc.right - rc.left) <= 12 or (rc.bottom - rc.top) <= 10:
-                    continue
-                cx = (rc.left + rc.right) // 2
-                cy = (rc.top + rc.bottom) // 2
-                if doc_bounds is not None:
-                    dl, dt, dr, db = doc_bounds
-                    if dl <= cx <= dr and dt <= cy <= db:
-                        continue
-                elif rc.top > win_top + 180:
-                    continue
-                title = (el.CachedName or "").strip() or f"Tab {len(tabs) + 1}"
-                try:
-                    is_sel = bool(el.GetCachedPropertyValue(_u.PropertyId.SelectionItemIsSelectedProperty))
-                except Exception:
-                    is_sel = False
-                key = (cx // 6, cy // 6)
-                if key not in seen:
-                    seen.add(key)
-                    tabs.append({"title": title, "active": is_sel, "cx": cx, "cy": cy})
-        except Exception:
-            return []
-
-    if tabs and sum(1 for t in tabs if t["active"]) != 1 and f_page:
-        for t in tabs:
-            t["active"] = False
-        matched = [t for t in tabs if _fold_ascii(t["title"]) == f_page] or [
-            t for t in tabs if _fold_ascii(t["title"]).startswith(f_page[:24]) or f_page.startswith(_fold_ascii(t["title"])[:24])
-        ]
-        if matched:
-            matched[0]["active"] = True
-
-    tabs.sort(key=lambda t: (t["cx"], t["cy"]))
-    for idx, t in enumerate(tabs, 1):
-        t["index"] = idx
-    return tabs
+    return _win_mod._get_browser_tabs(sys.modules[__name__], win)
 
 
 def _close_browser_tab(win, tab: dict, prev_count: int) -> bool:
@@ -6795,101 +5151,7 @@ def _match_tab_entry(tabs: list[dict], target: str) -> dict | None:
 
 
 def _run_manage_tabs(args: dict) -> tuple[dict, str | None]:
-    """Handle list, switch, close, close_others, close_left, and close_right on browser tabs."""
-    action = str(args.get("action") or "list").strip().lower()
-    target = str(args.get("target") or "").strip()
-    if action == "close" and any(w in target.lower() for w in ("inactive", "other", "rest", "background")):
-        action = "close_others"
-    win = _find_target_browser_window()
-    if win is None:
-        return {"ok": False, "error": "No open browser window found."}, None
-    if getattr(win, "isMinimized", False) or not getattr(win, "isActive", False):
-        _activate_window(win)
-        time.sleep(0.08)
-
-    tabs = _get_browser_tabs(win)
-    if not tabs:
-        return {"ok": False, "error": f"Could not read tabs in '{win.title}'."}, None
-
-    if action == "list":
-        return {
-            "ok": True,
-            "window": win.title,
-            "count": len(tabs),
-            "tabs": [{"index": t["index"], "title": t["title"], "active": t["active"]} for t in tabs],
-        }, None
-
-    before_thumb = _screen_thumb()
-    if action == "switch":
-        hit = _match_tab_entry(tabs, target)
-        if not hit:
-            return {"ok": False, "error": f"No tab matching '{target}'.", "tabs": [t["title"] for t in tabs]}, None
-        if hit["active"]:
-            _activate_window(win)
-            return _verify_after_action({"ok": True, "already_active": True, "switched_to": hit["title"]}, delay=0.08, before_thumb=before_thumb)
-        pyautogui.moveTo(hit["cx"], hit["cy"], duration=0.02)
-        pyautogui.click(hit["cx"], hit["cy"])
-        return _verify_after_action({"ok": True, "switched_to": hit["title"]}, delay=0.14, before_thumb=before_thumb)
-
-    if action == "close":
-        if target:
-            hit = _match_tab_entry(tabs, target)
-            if not hit:
-                return {"ok": False, "error": f"No tab matching '{target}'.", "tabs": [t["title"] for t in tabs]}, None
-        else:
-            actives = [t for t in tabs if t["active"]]
-            hit = actives[0] if actives else tabs[-1]
-        closed = _close_browser_tab(win, hit, len(tabs))
-        return _verify_after_action(
-            {"ok": closed, "closed_tab": hit["title"], "remaining_tabs": [t["title"] for t in _get_browser_tabs(win)]},
-            delay=0.10,
-            before_thumb=before_thumb,
-        )
-
-    if action in ("close_others", "close_left", "close_right"):
-        actives = [t for t in tabs if t["active"]]
-        if len(actives) != 1:
-            return {
-                "ok": False,
-                "error": "Could not safely identify which tab is active; refusing to close tabs blindly.",
-                "tabs": [{"index": t["index"], "title": t["title"], "active": t["active"]} for t in tabs],
-            }, capture_screen_jpeg_b64(grid=True)
-        limit = max(1, int(float(args["count"]))) if args.get("count") else None
-        closed_titles: list[str] = []
-        max_iters = limit if limit is not None else max(1, len(tabs) - 1)
-        for _ in range(max_iters):
-            cur_tabs = _get_browser_tabs(win)
-            cur_actives = [t for t in cur_tabs if t["active"]]
-            if len(cur_actives) != 1:
-                break
-            act = cur_actives[0]
-            if action == "close_others":
-                candidates = [t for t in cur_tabs if not t["active"]]
-            elif action == "close_left":
-                candidates = [t for t in cur_tabs if not t["active"] and t["cx"] < act["cx"]]
-            else:
-                candidates = [t for t in cur_tabs if not t["active"] and t["cx"] > act["cx"]]
-            if not candidates:
-                break
-            pick = max(candidates, key=lambda t: t["cx"])
-            if not _close_browser_tab(win, pick, len(cur_tabs)):
-                break
-            closed_titles.append(pick["title"])
-        remaining = [t["title"] for t in _get_browser_tabs(win)]
-        return _verify_after_action(
-            {
-                "ok": True,
-                "action": action,
-                "kept_active": actives[0]["title"],
-                "closed_count": len(closed_titles),
-                "closed_tabs": closed_titles,
-                "remaining_tabs": remaining,
-            },
-            delay=0.12,
-            before_thumb=before_thumb,
-        )
-
-    return {"ok": False, "error": f"Unknown manage_tabs action '{action}'."}, None
+    return _win_mod._run_manage_tabs(sys.modules[__name__], args)
 
 
 _START_APPS_CACHE: tuple[float, list[tuple[str, str]]] | None = None
@@ -6898,67 +5160,7 @@ _START_APPS_FETCH_LOCK = threading.Lock()
 
 
 def _get_start_apps(force_refresh: bool = False) -> list[tuple[str, str]]:
-    """Enumerate installed Windows apps via shell:AppsFolder plus Start Menu/Desktop .lnk shortcuts."""
-    global _START_APPS_CACHE
-    with _START_APPS_LOCK:
-        if not force_refresh and _START_APPS_CACHE is not None and (time.monotonic() - _START_APPS_CACHE[0]) < 300.0:
-            return _START_APPS_CACHE[1]
-
-    with _START_APPS_FETCH_LOCK:
-        with _START_APPS_LOCK:
-            if not force_refresh and _START_APPS_CACHE is not None and (time.monotonic() - _START_APPS_CACHE[0]) < 300.0:
-                return _START_APPS_CACHE[1]
-
-        items: list[tuple[str, str]] = []
-        seen_names: set[str] = set()
-        com_inited = False
-        try:
-            import comtypes
-            import comtypes.client
-
-            comtypes.CoInitialize()
-            com_inited = True
-            shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
-            folder = shell.NameSpace("shell:AppsFolder")
-            if folder is not None:
-                for entry in folder.Items():
-                    name = str(getattr(entry, "Name", "") or "").strip()
-                    path = str(getattr(entry, "Path", "") or "").strip()
-                    if name and path:
-                        items.append((name, path))
-                        seen_names.add(name.lower())
-        except Exception:
-            pass
-        finally:
-            if com_inited:
-                try:
-                    import comtypes
-                    comtypes.CoUninitialize()
-                except Exception:
-                    pass
-
-        lnk_roots = (
-            pathlib.Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-            pathlib.Path(os.environ.get("ProgramData", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-            pathlib.Path(os.environ.get("USERPROFILE", "")) / "Desktop",
-            pathlib.Path(os.environ.get("USERPROFILE", "")) / "OneDrive" / "Desktop",
-            pathlib.Path(os.environ.get("PUBLIC", "")) / "Desktop",
-        )
-        for root in lnk_roots:
-            if not str(root) or not root.exists():
-                continue
-            try:
-                for lnk in root.rglob("*.lnk"):
-                    stem = lnk.stem.strip()
-                    if stem and stem.lower() not in seen_names:
-                        items.append((stem, str(lnk)))
-                        seen_names.add(stem.lower())
-            except Exception:
-                continue
-
-        with _START_APPS_LOCK:
-            _START_APPS_CACHE = (time.monotonic(), items)
-        return items
+    return _win_mod._get_start_apps(sys.modules[__name__], force_refresh)
 
 
 _GENERIC_CONTAINER_EXES = frozenset({
@@ -6990,98 +5192,11 @@ def _is_explicit_url_or_domain(raw_input: str) -> bool:
 
 
 def _find_desktop_app_window(raw_name: str):
-    """Find an already-running native desktop window matching raw_name, ignoring browsers and generic editors."""
-    import re
-
-    f_name = _fold_ascii(" ".join(raw_name.strip().split()))
-    if not f_name:
-        return None
-    alias_exes = _APP_PROC_ALIASES.get(f_name, ())
-    is_generic_req = f_name in ("notepad", "vscode", "vs code", "visual studio code", "code", "terminal", "windows terminal", "cmd", "command prompt", "powershell", "explorer", "file explorer", "files")
-    for w in _matching_windows(raw_name, exclude_browsers=True):
-        hwnd = int(getattr(w, "_hWnd", 0) or 0)
-        _, exe_name = _window_class_and_exe(hwnd) if hwnd else ("", "")
-        if not is_generic_req and exe_name in _GENERIC_CONTAINER_EXES:
-            continue
-        f_title = _fold_ascii((w.title or "").strip())
-        if alias_exes and exe_name in alias_exes:
-            if exe_name != "applicationframehost.exe" or f_name in f_title:
-                return w
-        if f_title == f_name or re.search(rf"(?:^|[\s\-–—|]){re.escape(f_name)}(?:$|[\s\-–—|])", f_title):
-            return w
-    return None
+    return _win_mod._find_desktop_app_window(sys.modules[__name__], raw_name)
 
 
 def _find_start_app(query: str, strict_exact: bool = False, native_only: bool = False) -> tuple[str, str] | None:
-    """Find best matching installed Windows Start/AppsFolder application for a spoken name.
-
-    When strict_exact=True, matches only exact app names (or '<name> desktop'/'<name> app') so
-    'google' never hijacks 'Google Chrome' and 'github' never hijacks 'GitHub Desktop'.
-    When native_only=True, ignores Chrome/Edge/Brave _crx_ PWA shortcuts and web .url files.
-    """
-    import re
-    from difflib import SequenceMatcher
-
-    q = " ".join(query.lower().split())
-    if not q:
-        return None
-    q_alnum = re.sub(r"[^a-z0-9]+", "", q)
-    q_tokens = re.findall(r"[a-z0-9]+", q)
-    wants_help = any(w in q for w in ("help", "manual", "doc", "faq", "uninstall"))
-    junk_exts = (".chm", ".url", ".html", ".htm", ".txt", ".pdf", ".hlp")
-    junk_words = ("uninstall", "documentation", "release notes", "faq", "visit ", "manuals", "readme")
-    browser_pwa_markers = ("_crx_", "chrome_proxy", "msedge_proxy", "brave_proxy")
-
-    best_score = -1.0
-    best_item: tuple[str, str] | None = None
-    for name, target in _get_start_apps():
-        low = " ".join(name.lower().split())
-        low_t = target.lower()
-        if low.startswith("ms-resource:"):
-            continue
-        if native_only and any(m in low_t for m in browser_pwa_markers):
-            continue
-        if not wants_help and (
-            low_t.startswith(("http://", "https://"))
-            or low_t.endswith(junk_exts)
-            or any(jw in low for jw in junk_words)
-        ):
-            continue
-
-        low_alnum = re.sub(r"[^a-z0-9]+", "", low)
-        if strict_exact:
-            exact_forms = {q, f"{q} desktop", f"{q} app"}
-            if low in exact_forms or (q_alnum and low_alnum in {q_alnum, f"{q_alnum}desktop", f"{q_alnum}app"}):
-                base = 100.0 if low == q else 96.0
-            else:
-                continue
-        elif low == q or (q_alnum and low_alnum == q_alnum):
-            base = 100.0 if low == q else 95.0
-        elif low.startswith(q):
-            base = 85.0
-        elif q in low or (len(q_alnum) >= 3 and q_alnum in low_alnum):
-            base = 70.0
-        elif len(q_tokens) >= 2 and all(t in low for t in q_tokens):
-            base = 60.0
-        elif len(q) >= 4:
-            ratio = SequenceMatcher(None, q, low).ratio()
-            if ratio < 0.80:
-                continue
-            base = 45.0 + ratio * 10.0
-        else:
-            continue
-
-        bonus = 0.0
-        if "_crx_" not in low_t:
-            bonus += 5.0
-        if low_t.endswith((".exe", ".lnk")) or "!app" in low_t or low_t.startswith("google."):
-            bonus += 2.0
-        bonus += 0.5 / max(1, len(low))
-        score = base + bonus
-        if score > best_score:
-            best_score = score
-            best_item = (name, target)
-    return best_item
+    return _win_mod._find_start_app(sys.modules[__name__], query, strict_exact, native_only)
 
 
 def _wait_for_active_ui_ready(timeout: float = 0.85) -> None:
@@ -7128,105 +5243,11 @@ def _extract_pwa_args_from_lnk(lnk_path: pathlib.Path) -> tuple[str, str] | None
 
 
 def _resolve_pwa_direct_cmd(app_name: str, target: str) -> list[str] | None:
-    """Launch Chrome/Edge PWAs directly with --app-id, bypassing explorer.exe + chrome_proxy.exe hops."""
-    t_low = str(target or "").strip().lower()
-    if t_low.startswith("chrome._crx_"):
-        br_key, subdirs = "google chrome", ("Chrome Apps",)
-    elif t_low.startswith("msedge._crx_"):
-        br_key, subdirs = "microsoft edge", ("Edge Apps", "Microsoft Edge Apps")
-    else:
-        return None
-    br_exe = _find_browser_exe(br_key)
-    if not br_exe:
-        return None
-    appdata = pathlib.Path(os.environ.get("APPDATA", ""))
-    progdata = pathlib.Path(os.environ.get("ProgramData", ""))
-    name_norm = " ".join(str(app_name or "").strip().lower().split())
-    prefix_token = t_low.split("_crx_", 1)[1][:10]
-    cand_lnks: list[pathlib.Path] = []
-    for base in (appdata, progdata):
-        if not str(base):
-            continue
-        for sd in subdirs:
-            d_pwa = base / "Microsoft" / "Windows" / "Start Menu" / "Programs" / sd
-            if d_pwa.is_dir():
-                for lnk in d_pwa.glob("*.lnk"):
-                    st_low = " ".join(lnk.stem.strip().lower().split())
-                    if name_norm and (st_low == name_norm or name_norm in st_low or st_low in name_norm):
-                        cand_lnks.insert(0, lnk)
-                    else:
-                        cand_lnks.append(lnk)
-    seen_lnk: set[pathlib.Path] = set()
-    for lnk in cand_lnks:
-        if lnk in seen_lnk:
-            continue
-        seen_lnk.add(lnk)
-        parsed = _extract_pwa_args_from_lnk(lnk)
-        if not parsed:
-            continue
-        prof, app_id = parsed
-        st_low = " ".join(lnk.stem.strip().lower().split())
-        if (prefix_token and app_id.startswith(prefix_token)) or (name_norm and st_low == name_norm):
-            cmd = [br_exe]
-            if prof:
-                cmd.append(f"--profile-directory={prof}")
-            cmd.append(f"--app-id={app_id}")
-            return cmd
-    return None
+    return _win_mod._resolve_pwa_direct_cmd(sys.modules[__name__], app_name, target)
 
 
 def _launch_start_app(app_name: str, target: str) -> tuple[dict, str | None]:
-    """Launch an installed Start Menu / shell:AppsFolder app or PWA directly and focus its window."""
-    before_title = _active_window_title()
-    before_thumb = _screen_thumb()
-    pwa_cmd = _resolve_pwa_direct_cmd(app_name, target)
-    if pwa_cmd:
-        subprocess.Popen(pwa_cmd)
-    elif ":\\" in target:
-        os.startfile(target)
-    else:
-        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"])
-
-    needle = app_name.lower()
-    words = needle.split()
-    first_tok = words[0] if len(words) >= 2 and len(words[0]) >= 3 else ""
-    deadline = time.monotonic() + 3.2
-    while time.monotonic() < deadline:
-        win = _find_app_window(needle, exclude_browsers=True) or (
-            _find_app_window(first_tok, exclude_browsers=True) if first_tok else None
-        )
-        if win:
-            _activate_window(win)
-            _wait_for_active_ui_ready(timeout=1.2)
-            return _verify_after_action(
-                {"ok": True, "opened": app_name, "window": win.title, "ui_ready": True, "via": "pwa_direct" if pwa_cmd else "windows_start_apps", "source": "windows_start_apps"},
-                delay=0.08,
-                before_thumb=before_thumb,
-            )
-        cur = _active_window_title()
-        if cur and cur != before_title and cur.lower() != "jarvis":
-            return _verify_after_action(
-                {"ok": True, "opened": app_name, "window": cur, "ui_ready": True, "via": "pwa_direct" if pwa_cmd else "windows_start_apps", "source": "windows_start_apps"},
-                delay=0.08,
-                before_thumb=before_thumb,
-            )
-        time.sleep(0.08)
-    # Don't run before_thumb diff on slow-starting apps so we don't emit a false failure warning.
-    return _verify_after_action(
-        {
-            "ok": True,
-            "opened": app_name,
-            "launching": True,
-            "ui_ready": False,
-            "still_opening": True,
-            "source": "windows_start_apps",
-            "note": (
-                f"Launched {app_name}; its window is still initializing (foreground is still '{before_title}'). "
-                "Call wait_for_screen(max_seconds=6) before clicking or typing — do NOT click inside the previous app or call open_app again."
-            ),
-        },
-        delay=0.05,
-    )
+    return _win_mod._launch_start_app(sys.modules[__name__], app_name, target)
 
 
 def _open_via_windows_search(query: str) -> tuple[dict, str | None]:
@@ -7240,72 +5261,7 @@ def _open_via_windows_search(query: str) -> tuple[dict, str | None]:
 
 
 def _launch_spotify_desktop() -> tuple[dict, str | None] | None:
-    """Focus or launch Spotify Desktop cleanly via exe, alias, Start shortcut, URI, or taskbar."""
-    existing = _find_app_window("spotify", exclude_browsers=True)
-    if existing:
-        try:
-            if existing.isMinimized:
-                existing.restore()
-            existing.activate()
-        except Exception:
-            pass
-        return _verify_after_action({"ok": True, "focused": existing.title}, delay=0.14)
-
-    appdata = os.environ.get("APPDATA", "")
-    local = os.environ.get("LOCALAPPDATA", "")
-    progdata = os.environ.get("ProgramData", "")
-    launched = None
-    candidates = [
-        pathlib.Path(appdata) / "Spotify" / "Spotify.exe",
-        pathlib.Path(local) / "Microsoft" / "WindowsApps" / "Spotify.exe",
-        pathlib.Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Spotify.lnk",
-        pathlib.Path(progdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Spotify.lnk",
-    ]
-    for cand in candidates:
-        if os.path.lexists(str(cand)):
-            try:
-                if cand.suffix.lower() == ".lnk":
-                    os.startfile(str(cand))
-                else:
-                    subprocess.Popen([str(cand)])
-                launched = str(cand)
-                break
-            except Exception:
-                continue
-
-    if not launched:
-        try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "spotify"):
-                os.startfile("spotify:")
-                launched = "spotify:"
-        except Exception:
-            pass
-
-    if not launched:
-        tb_hits = _find_ui_elements_by_name("spotify", scope="taskbar")
-        if tb_hits:
-            pyautogui.click(tb_hits[0]["cx"], tb_hits[0]["cy"])
-            launched = "taskbar:spotify"
-
-    if not launched:
-        return None
-
-    deadline = time.monotonic() + 2.2
-    while time.monotonic() < deadline:
-        win = _find_app_window("spotify", exclude_browsers=True)
-        if win:
-            try:
-                if win.isMinimized:
-                    win.restore()
-                win.activate()
-            except Exception:
-                pass
-            _wait_for_active_ui_ready(timeout=2.6)
-            return _verify_after_action({"ok": True, "opened": launched, "window": win.title}, delay=0.12)
-        time.sleep(0.15)
-    _wait_for_active_ui_ready(timeout=1.6)
-    return _verify_after_action({"ok": True, "opened": launched}, delay=0.18)
+    return _win_mod._launch_spotify_desktop(sys.modules[__name__])
 
 
 def _resolve_screen_xy(raw_x: float, raw_y: float) -> tuple[int, int, int, int]:
@@ -8056,393 +6012,32 @@ def _perform_xy_click(px: int, py: int, button: str = "left", double: bool = Fal
     return res_payload, res_img
 
 
+def _find_chat_header_blob_cached(sw: int, sh: int) -> list[str]:
+    return _wa_mod._find_chat_header_blob_cached(sys.modules[__name__], sw, sh)
+
+
+def _find_chat_sidebar_cached(sw: int, sh: int) -> list[dict]:
+    return _wa_mod._find_chat_sidebar_cached(sys.modules[__name__], sw, sh)
+
+
+def get_unread_whatsapp_digest(filter_file_requests: bool = False, max_items: int = 20) -> dict:
+    return _wa_mod.get_unread_whatsapp_digest(
+        sys.modules[__name__],
+        filter_file_requests=filter_file_requests,
+        max_items=max_items,
+    )
+
+
 def _verify_chat_header_matches(contact: str, sw: int, sh: int) -> tuple[bool, str]:
-    """Verify the active right-pane chat header semantically matches contact (handles spaces, phonetics, synonyms)."""
-    if not _compact_name(contact):
-        return False, ""
-
-    def _matches_text(blob: str) -> bool:
-        if not blob or not blob.strip():
-            return False
-        hdr_prefixes = (
-            "contact info ",
-            "profile details ",
-            "group info ",
-            "view profile ",
-            "open chat info ",
-        )
-        pieces = [p.strip() for p in str(blob).replace("\n", "|").split("|") if p.strip()]
-        for piece in pieces + [blob]:
-            cleaned_piece = piece
-            low_p = piece.lower()
-            for pref in hdr_prefixes:
-                if low_p.startswith(pref):
-                    cleaned_piece = piece[len(pref):].strip()
-                    break
-            if _semantic_name_score(contact, piece) >= 0.78:
-                return True
-            if cleaned_piece and cleaned_piece != piece and _semantic_name_score(contact, cleaned_piece) >= 0.78:
-                return True
-        return False
-
-    seen_hdr: list[str] = []
-    fg_hwnd = _uia_fg_hwnd()
-    if not _uia_is_hwnd_slow(fg_hwnd):
-        try:
-            win_hdr = pyautogui.getActiveWindow()
-            hdr_min_x = int(win_hdr.left + win_hdr.width * (0.29 if win_hdr.width >= 900 else 0.08)) if win_hdr else int(sw * 0.29)
-            hdr_max_y = int(win_hdr.top + win_hdr.height * 0.14) if win_hdr else int(sh * 0.14)
-            # WhatsApp Desktop 2026 wraps Chrome_WidgetWin_1 inside WinUIDesktopWin32WindowClass,
-            # placing 'Contact info <Name>' around node #455 (well past max_items=80).
-            for e in _collect_ui_elements("active", max_depth=24, max_items=280):
-                if e["cx"] >= hdr_min_x and e["cy"] <= hdr_max_y:
-                    nm = (e.get("name") or "").strip()
-                    if nm and nm not in seen_hdr:
-                        seen_hdr.append(nm)
-            hdr_blob = " | ".join(seen_hdr)
-            if _matches_text(hdr_blob):
-                return True, hdr_blob[:160]
-        except Exception:
-            pass
-
-    # Fast cropped top-header OCR (~0.1s): strictly stay in the top title strip (y <= 125px) so
-    # left-sidebar chat previews (which begin lower down) NEVER false-match as the open chat header!
-    try:
-        win = pyautogui.getActiveWindow()
-        if win and win.width > 200 and win.height > 150:
-            y1 = max(0, int(win.top + max(24, int(win.height * 0.025))))
-            x2 = min(sw, int(win.left + win.width * 0.84))
-            y2 = min(sh, int(win.top + max(105, int(win.height * 0.14))))
-            # Try right-pane header first when wide (maximized WhatsApp); fall back to 0.08 if sidebar is collapsed/cropped.
-            frac_candidates = (0.29, 0.08) if win.width >= 900 else (0.08,)
-            for hdr_frac_x in frac_candidates:
-                x1 = max(0, int(win.left + win.width * hdr_frac_x))
-                if x2 - x1 <= 80 or y2 - y1 <= 30:
-                    continue
-                crop = ImageGrab.grab(bbox=(x1, y1, x2, y2))
-                lines = _ocr_extract_lines(img=crop, timeout=1.8)
-                ocr_blob = " | ".join((ln.get("t") or "").strip() for ln in lines if ln.get("t"))
-                if _matches_text(ocr_blob):
-                    return True, ocr_blob[:160]
-                if ocr_blob:
-                    seen_hdr.append(ocr_blob)
-                    break
-    except Exception:
-        pass
-    return False, " | ".join(seen_hdr)[:160]
+    return _wa_mod._verify_chat_header_matches(sys.modules[__name__], contact, sw, sh)
 
 
 def _pick_unique_chat_candidate(contact: str, sw: int, sh: int) -> tuple[dict | None, list[dict]]:
-    """Find a unique clickable chat row in the left sidebar using semantic/phonetic/compact matching."""
-    pool: list[dict] = []
-    fg_hwnd = _uia_fg_hwnd()
-    if not _uia_is_hwnd_slow(fg_hwnd):
-        try:
-            pool = _find_ui_elements_by_name(contact, scope="active") or []
-        except Exception:
-            pool = []
-
-    def _score_pool(items: list[dict]) -> list[tuple[float, dict]]:
-        scored_out: list[tuple[float, dict]] = []
-        seen_pos: set[tuple[int, int]] = set()
-        for e in items:
-            etype = str(e.get("type") or "")
-            nm = (e.get("name") or "").strip()
-            nm_low = _fold_ascii(nm).lower()
-            if not nm or etype in ("Edit", "ComboBox"):
-                continue
-            if e["cx"] > int(sw * 0.48) or e["cy"] < int(sh * 0.12):
-                continue
-            if any(skip in nm_low for skip in ("search or start", "search messages", "ask meta ai", "type a message")):
-                continue
-            # Score against the first line (contact name) first, then full text.
-            first_line = nm.splitlines()[0].strip()
-            sc = _semantic_name_score(contact, first_line)
-            if sc < 0.78 and first_line != nm:
-                sc = _semantic_name_score(contact, nm)
-            if sc < 0.78:
-                continue
-            pk = (e["cx"] // 30, e["cy"] // 24)
-            if pk in seen_pos:
-                continue
-            seen_pos.add(pk)
-            scored_out.append((sc, e))
-        return scored_out
-
-    scored = _score_pool(pool)
-    best_so_far = max((sc for sc, _ in scored), default=0.0)
-    # Don't settle for a weak preview match (e.g. 'Sare Mummy...' at 0.78) — scan full UIA list & sidebar OCR!
-    if best_so_far < 0.94 and not _uia_is_hwnd_slow(fg_hwnd):
-        try:
-            full_pool = _collect_ui_elements("active", max_items=250) or []
-            if full_pool:
-                scored_full = _score_pool(full_pool)
-                if scored_full:
-                    scored = scored + scored_full
-                    best_so_far = max(sc for sc, _ in scored)
-        except Exception:
-            pass
-    if best_so_far < 0.94:
-        try:
-            win = pyautogui.getActiveWindow()
-            if win and win.width > 200 and win.height > 150:
-                sx1 = max(0, int(win.left))
-                sy1 = max(0, int(win.top + win.height * 0.12))
-                sx2 = min(sw, int(win.left + win.width * 0.46))
-                sy2 = min(sh, int(win.top + win.height * 0.96))
-                if sx2 - sx1 > 80 and sy2 - sy1 > 80:
-                    crop = ImageGrab.grab(bbox=(sx1, sy1, sx2, sy2))
-                    ocr_pool = [
-                        {
-                            "name": (ln.get("t") or "").strip(),
-                            "type": "OCR",
-                            "cx": int(ln["cx"]) + sx1,
-                            "cy": int(ln["cy"]) + sy1,
-                        }
-                        for ln in _ocr_extract_lines(img=crop, timeout=1.8)
-                        if (ln.get("t") or "").strip()
-                    ]
-                    ocr_scored = _score_pool(ocr_pool)
-                    if ocr_scored:
-                        scored = scored + ocr_scored
-        except Exception:
-            pass
-
-    if not scored:
-        return None, []
-    # Keep top match tier so exact/compact/phonetic/synonym contact titles beat message previews (e.g. 'Sare Mummy...').
-    max_sc = max(sc for sc, _ in scored)
-    tier_floor = max(0.78, max_sc - 0.08)
-    best_tier = [(sc, e) for sc, e in scored if sc >= tier_floor]
-    best_tier.sort(key=lambda item: (-item[0], item[1]["cy"], item[1]["cx"]))
-    # Scale vertical row dedup with screen height (e.g. ~75px on 2880x1800) so one chat row's children don't look ambiguous.
-    row_band = max(42, int(sh * 0.042))
-    dedup_rows: list[dict] = []
-    for _, e in best_tier:
-        if any(abs(e["cy"] - r["cy"]) <= row_band for r in dedup_rows):
-            continue
-        dedup_rows.append(e)
-    if len(dedup_rows) == 1:
-        return dedup_rows[0], dedup_rows
-    return None, dedup_rows[:5]
+    return _wa_mod._pick_unique_chat_candidate(sys.modules[__name__], contact, sw, sh)
 
 
 def _send_chat_message_fast(contact: str, message: str, app: str = "whatsapp", send: bool = True, open_only: bool = False) -> tuple[dict, str | None]:
-    """Run focus/launch -> search contact -> verify header -> type -> optional Enter in one local tool call."""
-    app_name = (app or "whatsapp").strip()
-    sw, sh = pyautogui.size()
-
-    def _fail(payload: dict) -> tuple[dict, str | None]:
-        payload.setdefault("ok", False)
-        payload["active_window"] = _active_window_title()
-        try:
-            return payload, capture_screen_jpeg_b64(max_dim=1024, quality=65, grid=True, som=False)
-        except Exception:
-            return payload, None
-
-    # 1. Focus existing desktop window, or launch native app and wait cleanly for its window.
-    win = _find_desktop_app_window(app_name)
-    if win is None:
-        exact_native = _find_start_app(app_name, strict_exact=True, native_only=True)
-        if exact_native:
-            try:
-                _launch_start_app(*exact_native)
-            except Exception as exc:
-                return _fail({"error": f"Failed to launch {app_name}: {exc}"})
-        else:
-            matches = _matching_windows(app_name, exclude_browsers=False)
-            win = matches[0] if matches else None
-        if win is None:
-            deadline = time.monotonic() + 6.0
-            while time.monotonic() < deadline:
-                win = _find_desktop_app_window(app_name)
-                if win is not None:
-                    break
-                time.sleep(0.20)
-    if win is None:
-        return _fail({
-            "error": f"'{app_name}' window did not appear yet. Wait a moment and retry, or pass browser='chrome' to open the web version.",
-            "app_not_ready": True,
-        })
-    _activate_window(win)
-    time.sleep(0.20)
-
-    def _click_and_verify_row(row_obj: dict) -> tuple[bool, str]:
-        before_open = _screen_thumb()
-        pyautogui.click(row_obj["cx"], row_obj["cy"])
-        if before_open is not None:
-            deadline = time.monotonic() + 0.85
-            while time.monotonic() < deadline:
-                time.sleep(0.06)
-                cur_t = _screen_thumb()
-                if cur_t is not None and _thumb_changed(before_open, cur_t):
-                    time.sleep(0.18)
-                    break
-        else:
-            time.sleep(0.30)
-        return _verify_chat_header_matches(contact, sw, sh)
-
-    # 2. Screen-first: if the target chat is ALREADY open, skip sidebar & search entirely!
-    hdr_ok, hdr_text = _verify_chat_header_matches(contact, sw, sh)
-    used_mode = "already_open"
-
-    # 3. Screen-first: if NOT open, check if contact row is ALREADY visible in the sidebar (NO search bar!).
-    if not hdr_ok:
-        vis_row, vis_cands = _pick_unique_chat_candidate(contact, sw, sh)
-        if vis_row is not None:
-            print(f"[CHAT] visible_click '{vis_row['name']}' @ ({vis_row['cx']}, {vis_row['cy']})", flush=True)
-            hdr_ok, hdr_text = _click_and_verify_row(vis_row)
-            if hdr_ok:
-                used_mode = "visible_click"
-        else:
-            print(f"[CHAT] not uniquely visible (hdr={hdr_text!r}, cands={[c['name'] for c in vis_cands[:3]]}) -> using search", flush=True)
-    else:
-        print(f"[CHAT] already_open '{hdr_text}' (skipped sidebar & search)", flush=True)
-
-    # 4. ONLY if neither open nor visibly shown on screen, use the chat search bar.
-    if not hdr_ok:
-        used_mode = "search"
-        before_search = _screen_thumb()
-        search_focused = False
-        fg_hwnd = _uia_fg_hwnd()
-        if not _uia_is_hwnd_slow(fg_hwnd):
-            try:
-                edits = _find_search_edit(scope="active", split_sidebar=True)
-                if edits:
-                    pyautogui.click(edits[0]["cx"], edits[0]["cy"])
-                    time.sleep(0.10)
-                    search_focused = True
-            except Exception:
-                pass
-        if not search_focused:
-            pyautogui.hotkey("ctrl", "f")
-            time.sleep(0.18)
-
-        # Try the spoken query first, then compact (space-stripped) and semantic kinship synonyms if 0 rows match.
-        search_queries = [contact]
-        c_comp = _compact_name(contact)
-        if c_comp and c_comp != contact.lower().strip():
-            search_queries.append(c_comp)
-        for syn in _contact_synonyms(contact)[:3]:
-            if syn not in [q.lower() for q in search_queries]:
-                search_queries.append(syn)
-
-        row, cands = None, []
-        for qi, q_try in enumerate(search_queries):
-            if qi > 0:
-                before_search = _screen_thumb()
-            pyautogui.hotkey("ctrl", "a")
-            pyautogui.press("backspace")
-            time.sleep(0.05)
-            _type_unicode_text(q_try, interval=0.010)
-            if before_search is not None:
-                deadline = time.monotonic() + 1.05
-                while time.monotonic() < deadline:
-                    time.sleep(0.08)
-                    cur_t = _screen_thumb()
-                    if cur_t is not None and _thumb_changed(before_search, cur_t):
-                        time.sleep(0.20)
-                        break
-            else:
-                time.sleep(0.45)
-            row, cands = _pick_unique_chat_candidate(contact, sw, sh)
-            if row is not None or cands:
-                break
-        if row is None:
-            if cands:
-                return _fail({
-                    "ambiguous": True,
-                    "error": f"Multiple chats matched '{contact}'. Ask the user which one to message before sending.",
-                    "matches": [c["name"] for c in cands],
-                })
-            return _fail({
-                "not_found": True,
-                "error": f"Could not find a chat row matching '{contact}' in '{win.title}'. Nothing was sent.",
-            })
-
-        hdr_ok, hdr_text = _click_and_verify_row(row)
-        if not hdr_ok:
-            return _fail({
-                "header_mismatch": True,
-                "error": f"Refused to send: active chat header did not verify as '{contact}' (seen: '{hdr_text}').",
-                "clicked_candidate": row["name"],
-            })
-
-    if open_only:
-        return {
-            "ok": True,
-            "app": win.title,
-            "contact": contact,
-            "header_verified": hdr_text,
-            "navigation": used_mode,
-        }, None
-
-    # 6. Focus message composer (right pane bottom) and type verbatim.
-    composer_clicked = False
-    fg_hwnd = _uia_fg_hwnd()
-    if not _uia_is_hwnd_slow(fg_hwnd):
-        try:
-            for e in _collect_ui_elements("active", max_items=90):
-                nm_low = _fold_ascii(e.get("name") or "").lower()
-                if (
-                    e.get("type") in ("Edit", "Document")
-                    and e["cx"] >= int(sw * 0.28)
-                    and e["cy"] >= int(sh * 0.72)
-                    and any(k in nm_low for k in ("type a message", "write a message", "message", "reply"))
-                    and "search" not in nm_low
-                ):
-                    pyautogui.click(e["cx"], e["cy"])
-                    composer_clicked = True
-                    break
-        except Exception:
-            pass
-    if not composer_clicked:
-        pyautogui.click(int(win.left + win.width * 0.60), int(win.top + win.height * 0.91))
-    time.sleep(0.10)
-
-    with _CHAT_SEND_LOCK:
-        hdr_ok2, hdr_text2 = _verify_chat_header_matches(contact, sw, sh)
-        if not hdr_ok2:
-            return _fail({
-                "header_mismatch": True,
-                "error": f"Refused to send: chat switched away from '{contact}' before typing (seen: '{hdr_text2}').",
-            })
-        before_send = _screen_thumb()
-        _type_unicode_text(message, interval=min(0.012, 2.0 / max(1, len(message))))
-        if send:
-            pyautogui.press("enter")
-
-    result, image = _verify_after_action(
-        {
-            "ok": True,
-            "app": win.title,
-            "contact": contact,
-            "header_verified": hdr_text,
-            "message": message,
-            "sent": bool(send),
-            "source": "fast_chat_send",
-            "navigation": used_mode,
-        },
-        delay=0.20,
-        before_thumb=before_send,
-    )
-    if send:
-        # Enter was issued. Confirm the composer cleared before claiming the
-        # note was submitted. An unknown UIA state stays unverified.
-        try:
-            with auto.UIAutomationInitializerInThread():
-                focused = auto.GetFocusedControl()
-                name = (focused.Name or "").lower() if focused else ""
-                value = focused.GetValuePattern() if focused else None
-                empty = (value is not None and isinstance(value.Value, str)
-                         and not value.Value.strip())
-                same_chat, _ = _verify_chat_header_matches(contact, sw, sh)
-                result["submission_verified"] = bool(
-                    same_chat and empty and any(word in name for word in
-                                                ("message", "reply", "type")))
-        except Exception:
-            result["submission_verified"] = False
-    return result, image
+    return _wa_mod._send_chat_message_fast(sys.modules[__name__], contact, message, app, send, open_only)
 
 
 def _screenshot_save_dir() -> pathlib.Path | None:
@@ -8578,23 +6173,20 @@ def _share_file_verified(
         except Exception:
             pass
         before_paste = _screen_thumb()
+        before_green = _find_wa_green_send_button(sw, sh)
         paste_res = file_dlg.run_clipboard_action(action="paste", file_query=str(p))
         if not paste_res.get("ok"):
             return {
                 "ok": False,
                 "error": str(paste_res.get("error") or "Failed to paste file into chat."),
             }, None
-        # Wait briefly for attachment preview overlay to appear before sending (longer for videos).
-        preview_wait = 3.5 if p.suffix.lower() in file_index.VIDEO_EXTS else 1.8
-        preview_ready = False
-        deadline = time.monotonic() + preview_wait
-        while time.monotonic() < deadline:
-            time.sleep(0.12)
-            after_t = _screen_thumb()
-            if before_paste is not None and after_t is not None and _thumb_changed(before_paste, after_t):
-                preview_ready = True
-                time.sleep(0.25)
-                break
+        preview_ready, _ = _wait_for_chat_attachment_preview(
+            sw,
+            sh,
+            before_paste=before_paste,
+            before_green=before_green,
+            is_video=p.suffix.lower() in file_index.VIDEO_EXTS,
+        )
         if send and not preview_ready:
             return _verify_after_action(
                 {
@@ -8606,6 +6198,8 @@ def _share_file_verified(
                 },
                 delay=0.18,
             )
+        verify_before_t = before_paste
+        send_mode = "preview_only"
         if send:
             hdr_ok2, hdr_text2 = _verify_chat_header_matches(contact_clean, sw, sh)
             if not hdr_ok2:
@@ -8614,10 +6208,29 @@ def _share_file_verified(
                     "header_mismatch": True,
                     "error": f"Refused to press Send: chat switched away from '{contact_clean}' (seen: '{hdr_text2}').",
                 }, None
-            if caption.strip():
-                _type_unicode_text(caption.strip(), interval=min(0.012, 2.0 / max(1, len(caption.strip()))))
-                time.sleep(0.08)
-            pyautogui.press("enter")
+            sent_ok, send_mode, verify_before_t = _submit_chat_attachment_preview(
+                sw,
+                sh,
+                before_green=before_green,
+                caption=caption,
+            )
+            if not sent_ok:
+                return _verify_after_action(
+                    {
+                        "ok": False,
+                        "shared": False,
+                        "preview_still_open": True,
+                        "file": str(p),
+                        "name": p.name,
+                        "contact": contact_clean,
+                        "app": chat_res.get("app") or app,
+                        "header_verified": hdr_text,
+                        "via": "cf_hdrop_share",
+                        "error": f"File '{p.name}' is attached in the preview modal, but Send/Enter did not close it.",
+                    },
+                    delay=0.15,
+                    before_thumb=verify_before_t,
+                )
 
     return _verify_after_action(
         {
@@ -8629,10 +6242,11 @@ def _share_file_verified(
             "contact": contact_clean,
             "app": chat_res.get("app") or app,
             "header_verified": hdr_text,
+            "send_via": send_mode,
             "via": "cf_hdrop_share",
         },
-        delay=0.30,
-        before_thumb=before_paste,
+        delay=0.25,
+        before_thumb=verify_before_t,
     )
 
 
@@ -8839,140 +6453,11 @@ def _upload_web_file(
 
 
 def _find_chat_bubble_candidates(message: str, sw: int, sh: int, scope: str = "me") -> list[dict]:
-    """Find visible chat message bubbles inside the right-hand message thread pane (excluding sidebar/header/composer)."""
-    raw_query = (message or "").strip()
-    want_last = (not raw_query) or raw_query.lower() in ("last", "latest", "recent", "previous", "last message", "that message")
-    needle = _norm_msg(raw_query) if not want_last else ""
-    min_x = int(sw * 0.30)
-    min_y = int(sh * 0.14)
-    max_y = int(sh * 0.86)
-    noise_re = _re.compile(
-        r"^(?:type a message|write a message|search.*|chats?|calls?|updates?|status|channels?|communities|"
-        r"today|yesterday|forwarded|edited|you deleted this message|this message was deleted|"
-        r"channel watermark|forward media|react|reply|voice message|open|save as\.{0,3}|read more|"
-        r"quoted message|checkbox.*|resize the chat list panel|cancel selection|cancel delete|copy|star|forward|"
-        r"use whatsapp.*|end-to-end encrypted.*|download.*|\d{1,2}:\d{2}(?:\s*[ap]m)?)$",
-        _re.IGNORECASE,
-    )
-    status_re = _re.compile(r"\b(?:read|delivered|sent)\b", _re.IGNORECASE)
-
-    items: list[dict] = []
-    try:
-        for e in _collect_ui_elements("active", max_depth=24, max_items=200):
-            txt = " ".join(str(e.get("name") or "").split())
-            cx, cy = int(e.get("cx") or 0), int(e.get("cy") or 0)
-            if not txt or len(txt) > 260 or cx < min_x or not (min_y <= cy <= max_y):
-                continue
-            if e.get("type") in ("Edit", "ScrollBar"):
-                continue
-            if noise_re.match(txt):
-                continue
-            items.append({"text": txt, "norm": _norm_msg(txt), "cx": cx, "cy": cy, "source": "uia"})
-    except Exception:
-        pass
-
-    if not items or (needle and not any(needle in it["norm"] for it in items)):
-        try:
-            for ln in _ocr_extract_lines(timeout=2.0):
-                txt = " ".join(str(ln.get("t") or "").split())
-                cx, cy = int(ln.get("cx") or 0), int(ln.get("cy") or 0)
-                if not txt or len(txt) > 260 or cx < min_x or not (min_y <= cy <= max_y):
-                    continue
-                if noise_re.match(txt):
-                    continue
-                items.append({"text": txt, "norm": _norm_msg(txt), "cx": cx, "cy": cy, "source": "ocr"})
-        except Exception:
-            pass
-
-    if not items:
-        return []
-    # Deduplicate overlapping UIA + OCR entries sitting at nearly the same bubble location.
-    items.sort(key=lambda d: (0 if d["source"] == "uia" else 1, -d["cy"]))
-    dedup: list[dict] = []
-    for it in items:
-        if any(abs(it["cy"] - ex["cy"]) <= 22 and it["norm"] == ex["norm"] for ex in dedup):
-            continue
-        dedup.append(it)
-
-    if want_last:
-        outgoing = [d for d in dedup if d["cx"] >= int(sw * 0.50)] if scope == "everyone" else []
-        pool = outgoing or dedup
-        status_pool = [d for d in pool if status_re.search(d["text"]) and len(d["text"]) <= 30]
-        return sorted(status_pool or pool, key=lambda d: d["cy"], reverse=True)
-
-    exact = [d for d in dedup if d["norm"] == needle]
-    if exact:
-        return sorted(exact, key=lambda d: d["cy"], reverse=True)
-    partial = [d for d in dedup if needle in d["norm"] or (len(d["norm"]) >= 4 and d["norm"] in needle)]
-    return sorted(partial, key=lambda d: d["cy"], reverse=True)
+    return _wa_mod._find_chat_bubble_candidates(sys.modules[__name__], message, sw, sh, scope)
 
 
 def _find_menu_or_dialog_item(labels: tuple[str, ...], exact_only: bool = False, use_ocr: bool = True, max_y: int | None = None) -> dict | None:
-    """Locate a context-menu entry or dialog button by label (UIA MenuItem/Button first, optional OCR fallback)."""
-    want = [lbl.lower() for lbl in labels]
-    candidates: list[dict] = []
-    # Prefer targeted query lookup first so long chat threads never truncate menu/dialog items at max_items.
-    seen_xy: set[tuple[int, int]] = set()
-    raw_items: list[dict] = []
-    for q in want:
-        try:
-            for e in _collect_ui_elements("active", max_depth=24, max_items=40, query=q):
-                key = (int(e.get("cx") or 0), int(e.get("cy") or 0))
-                if key not in seen_xy:
-                    seen_xy.add(key)
-                    raw_items.append(e)
-        except Exception:
-            pass
-    if not raw_items:
-        try:
-            raw_items = _collect_ui_elements("active", max_depth=24, max_items=180)
-        except Exception:
-            raw_items = []
-    for e in raw_items:
-        txt = " ".join(str(e.get("name") or "").split())
-        if not txt or len(txt) > 56:
-            continue
-        cy_e = int(e.get("cy") or 0)
-        if max_y is not None and cy_e > max_y:
-            continue
-        etype = str(e.get("type") or "")
-        if etype in ("Edit", "Document", "DataItem"):
-            continue
-        low = txt.lower().strip(" .…")
-        type_rank = 0 if etype in ("MenuItem", "Button") else (1 if etype in ("ListItem", "Hyperlink") else 2)
-        for idx, w in enumerate(want):
-            if low == w or (not exact_only and w in low):
-                candidates.append({"name": txt, "type": etype, "cx": int(e["cx"]), "cy": cy_e, "rank": (0 if low == w else 1, type_rank, idx)})
-                break
-    if candidates:
-        candidates.sort(key=lambda d: d["rank"])
-        return candidates[0]
-    if not use_ocr:
-        return None
-    try:
-        _, sh_ocr = pyautogui.size()
-        min_ocr_y = int(sh_ocr * 0.11)  # Never click Jarvis's own floating caption bubble near the top edge.
-        for ln in _ocr_extract_lines(timeout=1.6):
-            txt = " ".join(str(ln.get("t") or "").split())
-            if not txt or len(txt) > 28:
-                continue
-            cy_l = int(ln.get("cy") or 0)
-            if cy_l < min_ocr_y:
-                continue
-            if max_y is not None and cy_l > max_y:
-                continue
-            low = txt.lower().strip(" .…")
-            for idx, w in enumerate(want):
-                # Never treat a full sentence containing the word as a menu button/option.
-                if low == w or (not exact_only and w in low and len(low) <= len(w) + 8):
-                    candidates.append({"name": txt, "type": "OCR", "cx": int(ln["cx"]), "cy": cy_l, "rank": (0 if low == w else 1, 3, idx)})
-                    break
-    except Exception:
-        pass
-    if candidates:
-        candidates.sort(key=lambda d: d["rank"])
-        return candidates[0]
-    return None
+    return _wa_mod._find_menu_or_dialog_item(sys.modules[__name__], labels, exact_only, use_ocr, max_y)
 
 
 def _wait_for_menu_or_dialog_item(labels: tuple[str, ...], timeout: float = 1.8, exact_only: bool = False) -> dict | None:
@@ -8999,253 +6484,9 @@ def _delete_chat_message_fast(
     scope: str = "me",
     contact: str = "",
     app: str = "whatsapp",
+    count: int = 1,
 ) -> tuple[dict, str | None]:
-    """Delete a message in WhatsApp/chat apps by revealing the hidden right-click/hover menu safely."""
-    app_name = (app or "whatsapp").strip()
-    want_scope = "everyone" if "every" in str(scope or "").lower() or "unsend" in str(scope or "").lower() else "me"
-    sw, sh = pyautogui.size()
-
-    def _fail(payload: dict) -> tuple[dict, str | None]:
-        payload.setdefault("ok", False)
-        payload["active_window"] = _active_window_title()
-        try:
-            return payload, capture_screen_jpeg_b64(max_dim=1024, quality=65, grid=True, som=False)
-        except Exception:
-            return payload, None
-
-    win = _find_desktop_app_window(app_name)
-    if win is None:
-        matches = _matching_windows(app_name, exclude_browsers=False)
-        win = matches[0] if matches else None
-    if win is None:
-        return _fail({"error": f"'{app_name}' window is not open. Open the chat first."})
-    _activate_window(win)
-    time.sleep(0.18)
-
-    if contact.strip():
-        hdr_ok, hdr_text = _verify_chat_header_matches(contact.strip(), sw, sh)
-        if not hdr_ok:
-            return _fail({
-                "header_mismatch": True,
-                "error": f"Refused to delete: active chat header did not verify as '{contact}' (seen: '{hdr_text}').",
-            })
-
-    def _exit_selection_safely():
-        # Prefer clicking 'Cancel delete' / 'Cancel selection' over Escape because bare Escape closes the active chat in WhatsApp Desktop.
-        cs = _find_menu_or_dialog_item(("cancel delete", "cancel selection", "clear selection", "exit selection"), exact_only=True)
-        if cs is not None:
-            pyautogui.click(cs["cx"], cs["cy"], button="left")
-        else:
-            pyautogui.press("escape")
-
-    def _safe_click(px: int, py: int, button: str = "left") -> None:
-        pyautogui.moveTo(int(px), int(py), duration=0.04)
-        pyautogui.click(int(px), int(py), button=button)
-
-    def _find_multiselect_dustbin() -> dict | None:
-        # 1. Targeted UIA queries avoid truncation when a chat has 200+ message nodes.
-        # WhatsApp Desktop uses 'Cancel selection' for media messages and 'Cancel delete' for text messages!
-        try:
-            cancel_hits = _collect_ui_elements("active", max_depth=24, max_items=30, query="cancel")
-            has_sel_bar = any(
-                int(e.get("cy") or 0) >= int(sh * 0.85)
-                and str(e.get("name") or "").strip().lower() in ("cancel selection", "cancel delete", "clear selection", "exit selection")
-                for e in cancel_hits
-            )
-            if has_sel_bar:
-                del_hits = _collect_ui_elements("active", max_depth=24, max_items=30, query="delete")
-                for e in del_hits:
-                    nm = " ".join(str(e.get("name") or "").split()).lower()
-                    if (
-                        e.get("type") == "Button"
-                        and int(e.get("cy") or 0) >= int(sh * 0.85)
-                        and int(e.get("cx") or 0) >= int(sw * 0.50)
-                        and nm in ("delete", "trash", "remove", "delete message", "delete messages")
-                    ):
-                        return {"name": e["name"], "cx": int(e["cx"]), "cy": int(e["cy"])}
-        except Exception:
-            pass
-        # 2. Fallback: reuse the confirmation-popup detector (depth=16 fast scan).
-        try:
-            pop = _detect_open_confirmation_popup()
-            prompt_low = str((pop or {}).get("prompt") or "").lower()
-            if pop and any(k in prompt_low for k in ("cancel selection", "cancel delete")):
-                for b in pop.get("buttons") or []:
-                    nm = str(b.get("name") or "").strip().lower()
-                    bx = int(round(float(b.get("x") or 0) / 1000.0 * max(1, sw - 1)))
-                    by = int(round(float(b.get("y") or 0) / 1000.0 * max(1, sh - 1)))
-                    if nm in ("delete", "trash", "remove") and by >= int(sh * 0.85) and bx >= int(sw * 0.50):
-                        return {"name": b["name"], "cx": bx, "cy": by}
-        except Exception:
-            pass
-        return None
-
-    before_thumb = _screen_thumb()
-    clicked_dustbin = False
-    target = {"text": message or "selected message"}
-
-    # Fast path: if WhatsApp is ALREADY in multi-select mode ('Cancel selection' + bottom dustbin),
-    # go straight to clicking the dustbin -> confirmation modal!
-    existing_dustbin = _find_multiselect_dustbin()
-    if existing_dustbin is not None:
-        print(f"[DEL] already in multi-select; clicking dustbin {existing_dustbin}", flush=True)
-        _safe_click(existing_dustbin["cx"], existing_dustbin["cy"])
-        clicked_dustbin = True
-        time.sleep(0.32)
-    else:
-        cands = _find_chat_bubble_candidates(message, sw, sh, scope=want_scope)
-        if not cands:
-            return _fail({
-                "error": f"Could not find a visible message matching {message!r} in '{win.title}'. Scroll to the message and retry.",
-            })
-        distinct_norms = {c["norm"] for c in cands}
-        raw_q = (message or "").strip().lower()
-        want_last = (not raw_q) or raw_q in ("last", "latest", "recent", "previous", "last message", "that message")
-        if not want_last and len(distinct_norms) > 1:
-            return _fail({
-                "ambiguous": True,
-                "error": f"Multiple different messages match {message!r}. Be more specific before deleting.",
-                "candidates": [c["text"][:80] for c in cands[:5]],
-            })
-
-        target = cands[0]
-        cx, cy = target["cx"], target["cy"]
-        print(f"[DEL] target={target['text']!r} xy=({cx},{cy}) scope={want_scope}", flush=True)
-
-        # 1. Right-click message bubble to open the hidden context menu (works on WhatsApp Desktop & Web).
-        _safe_click(cx, cy, button="right")
-        del_item = _wait_for_menu_or_dialog_item(("delete", "delete message", "unsend", "remove"), timeout=1.2, exact_only=False)
-
-        # 2. Fallback: hover bubble and click the revealed chevron dropdown menu button.
-        if del_item is None:
-            pyautogui.press("escape")
-            time.sleep(0.12)
-            pyautogui.moveTo(cx, cy, duration=0.06)
-            time.sleep(0.24)
-            chev = None
-            try:
-                for e in _collect_ui_elements("active", max_depth=24, max_items=180):
-                    nm = (e.get("name") or "").lower()
-                    if abs(int(e["cy"]) - cy) <= 55 and int(e["cx"]) >= cx - 25 and any(
-                        k in nm for k in ("message menu", "context menu", "more options", "options", "menu", "down")
-                    ):
-                        chev = {"name": e["name"], "cx": int(e["cx"]), "cy": int(e["cy"])}
-                        break
-            except Exception:
-                pass
-            if chev is not None:
-                _safe_click(chev["cx"], chev["cy"])
-                del_item = _wait_for_menu_or_dialog_item(("delete", "delete message", "unsend", "remove"), timeout=1.2, exact_only=False)
-
-        if del_item is None:
-            pyautogui.press("escape")
-            return _fail({
-                "error": "Opened message menu, but no 'Delete' / 'Unsend' option appeared.",
-                "target_message": target["text"],
-            })
-
-        print(f"[DEL] menu_delete={del_item}", flush=True)
-        _safe_click(del_item["cx"], del_item["cy"])
-        time.sleep(0.28)
-        # If an animated context menu ate the click (still showing MenuItem 'Delete'), re-read settled coords and click once more.
-        retry_del = _find_menu_or_dialog_item(("delete", "delete message", "unsend", "remove"), exact_only=True, use_ocr=False)
-        if retry_del is not None and retry_del.get("type") == "MenuItem":
-            print(f"[DEL] menu_delete still open; clicking settled {retry_del}", flush=True)
-            _safe_click(retry_del["cx"], retry_del["cy"])
-            time.sleep(0.30)
-
-    # 3. Poll WITHOUT slow OCR inside the loop for EITHER:
-    #    (a) Direct confirmation modal ('Delete for everyone' / 'Delete for me' / 'Unsend')
-    #    (b) Multi-select mode (WhatsApp Desktop 2026: 'Cancel selection' + bottom-right 'Delete' dustbin -> popup!)
-    confirm_labels = ("delete for everyone", "unsend") if want_scope == "everyone" else ("delete for me", "unsend")
-    dialog_max_y = int(sh * 0.84)
-    deadline = time.monotonic() + 2.4
-    confirm = None
-    dustbin_clicks = 1 if clicked_dustbin else 0
-    while time.monotonic() < deadline:
-        confirm = _find_menu_or_dialog_item(confirm_labels, exact_only=False, use_ocr=False, max_y=dialog_max_y)
-        if confirm is not None:
-            break
-        if dustbin_clicks < 2:
-            dustbin = _find_multiselect_dustbin()
-            if dustbin is not None:
-                print(f"[DEL] clicking dustbin (#{dustbin_clicks + 1}): {dustbin}", flush=True)
-                _safe_click(dustbin["cx"], dustbin["cy"])
-                clicked_dustbin = True
-                dustbin_clicks += 1
-                deadline = time.monotonic() + 2.2
-                time.sleep(0.36)
-                continue
-        time.sleep(0.12)
-
-    # Single OCR fallback ONLY after UIA polling completes.
-    if confirm is None:
-        confirm = _find_menu_or_dialog_item(confirm_labels, exact_only=False, use_ocr=True, max_y=dialog_max_y)
-
-    # Only accept bare 'Delete'/'Remove' inside a real dialog (NEVER the bottom-right dustbin!) with a visible 'Cancel' button.
-    if confirm is None and want_scope != "everyone":
-        cancel_in_dlg = _find_menu_or_dialog_item(("cancel",), exact_only=True, use_ocr=False, max_y=dialog_max_y)
-        if cancel_in_dlg is not None:
-            confirm = _find_menu_or_dialog_item(("delete", "remove"), exact_only=True, use_ocr=True, max_y=dialog_max_y)
-
-    if confirm is None:
-        has_delete_for_me = _find_menu_or_dialog_item(("delete for me",), exact_only=False, use_ocr=True, max_y=dialog_max_y) is not None
-        cancel_btn = _find_menu_or_dialog_item(("cancel",), exact_only=True, use_ocr=False, max_y=dialog_max_y)
-        if cancel_btn is not None:
-            _safe_click(cancel_btn["cx"], cancel_btn["cy"])
-            time.sleep(0.18)
-        _exit_selection_safely()
-        if want_scope == "everyone" and has_delete_for_me:
-            return _fail({
-                "scope_unavailable": True,
-                "error": "'Delete for everyone' is not available for this message (only 'Delete for me' exists). Cancelled safely — nothing deleted.",
-                "target_message": target["text"],
-            })
-        return _fail({
-            "popup_not_reached": True,
-            "error": (
-                f"Confirmation dialog did not show {'Delete for everyone' if want_scope == 'everyone' else 'Delete for me'} "
-                f"(clicked_dustbin={clicked_dustbin}). Cancelled safely — nothing deleted."
-            ),
-            "target_message": target["text"],
-        })
-
-    print(f"[DEL] clicking confirm={confirm}", flush=True)
-    # Wait briefly for dialog slide animation to settle if coords just appeared.
-    settled = _find_menu_or_dialog_item((confirm["name"],), exact_only=True, use_ocr=False, max_y=dialog_max_y)
-    if settled is not None:
-        confirm = settled
-    _safe_click(confirm["cx"], confirm["cy"])
-    time.sleep(0.32)
-
-    # 4. Post-confirm check: NEVER claim deleted=True if the confirmation modal or multi-select bar is still open!
-    still_open = _detect_open_confirmation_popup()
-    if still_open is not None:
-        print(f"[DEL] STILL_OPEN after confirm: {still_open}", flush=True)
-        return _fail({
-            "deleted": False,
-            "confirmation_popup_open": True,
-            "action_completed": False,
-            "popup_prompt": still_open["prompt"],
-            "popup_buttons": still_open["buttons"],
-            "confirm_clicked": confirm["name"],
-            "target_message": target["text"],
-            "error": f"Clicked '{confirm['name']}', but a confirmation popup/bar is still open ({still_open['prompt']}). Finish clicking the remaining button before claiming deleted.",
-        })
-
-    return _verify_after_action(
-        {
-            "ok": True,
-            "deleted": True,
-            "scope": want_scope,
-            "confirm_clicked": confirm["name"],
-            "target_message": target["text"],
-            "app": win.title,
-            "via": "delete_chat_message",
-        },
-        delay=0.22,
-        before_thumb=before_thumb,
-    )
+    return _wa_mod._delete_chat_message_fast(sys.modules[__name__], message, scope, contact, app, count=count)
 
 
 _LAST_SCROLL_INTENT = ""
@@ -9260,9 +6501,27 @@ def _is_jarvis_overlay_hwnd(hwnd: int) -> bool:
         root_h = u32.GetAncestor(hwnd, 3) or hwnd
         buf = ctypes.create_unicode_buffer(128)
         u32.GetWindowTextW(root_h, buf, 128)
-        return buf.value.strip().lower() in ("jarvis", "jarviscaption")
+        return buf.value.strip().lower() in ("jarvis", "jarviscaption", "jarvisactionring", "jarvis input")
     except Exception:
         return False
+
+
+def _hwnd_label(hwnd: int) -> str:
+    if not hwnd:
+        return "unknown"
+    try:
+        u32 = ctypes.windll.user32
+        root_h = u32.GetAncestor(hwnd, 3) or hwnd
+        buf = ctypes.create_unicode_buffer(160)
+        u32.GetWindowTextW(root_h, buf, 160)
+        title = buf.value.strip()
+        if title:
+            return title[:80]
+        cls = ctypes.create_unicode_buffer(96)
+        u32.GetClassNameW(root_h, cls, 96)
+        return cls.value.strip()[:60] or f"hwnd:{root_h}"
+    except Exception:
+        return f"hwnd:{hwnd}"
 
 
 def _check_point(x, y, label="", taskbar=False):
@@ -9277,8 +6536,11 @@ def _check_point(x, y, label="", taskbar=False):
         hit = user.WindowFromPoint(ctypes.wintypes.POINT(int(x), int(y)))
         if not hit:
             return "No window at target."
-        if not taskbar and expected and user.GetAncestor(hit, 3) != user.GetAncestor(expected, 3) and not _is_jarvis_overlay_hwnd(hit):
-            return "Another window covers the target."
+        if not taskbar and expected and not _is_jarvis_overlay_hwnd(expected) and user.GetAncestor(hit, 3) != user.GetAncestor(expected, 3) and not _is_jarvis_overlay_hwnd(hit):
+            cover = _hwnd_label(hit)
+            exp_lbl = _hwnd_label(expected)
+            print(f"[CHECK_POINT] blocked ({int(x)},{int(y)}): expected={exp_lbl!r} covered_by={cover!r}", flush=True)
+            return f"Another window covers the target ('{cover}')."
         with auto.UIAutomationInitializerInThread():
             ctrl = auto.ControlFromPoint(int(x), int(y))
             for _lvl in range(4):
@@ -9303,6 +6565,10 @@ def _check_point(x, y, label="", taskbar=False):
 def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
     if name == "read_image_text":
         return jarvis_image_text.read_region(sys.modules[__name__], args)
+    if modes_mod.get_mode() == "background":
+        bg_res = modes_mod.try_background_action(sys.modules[__name__], name, args)
+        if bg_res is not None:
+            return bg_res
     if name == "start_screen_monitor":
         m_ads = bool(args.get("auto_skip_ads", True))
         m_intros = bool(args.get("skip_intros", True))
@@ -9356,13 +6622,24 @@ def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
             return _verify_after_action(c_res, delay=0.18)
         return c_res, None
     if name == "find_file":
-        return file_index.INDEX.search(
+        res = file_index.INDEX.search(
             query=str(args.get("query") or ""),
             file_types=args.get("file_types"),
             folder=str(args.get("folder") or ""),
             limit=int(args.get("limit") or 8),
             time_filter=str(args.get("time_filter") or ""),
-        ), None
+            keys=load_gemini_keys(),
+        )
+        # Only queue shortlist cards if genuinely ambiguous; grace delay lets immediate open_file() cancel without flashing.
+        if isinstance(res, dict) and res.get("ok") and res.get("ambiguous"):
+            if _push_file_matches(res, only_if_ambiguous=True, delay_s=1.8):
+                res = dict(res)
+                res["shown_in_popup"] = True
+                res["ui_hint"] = (
+                    "Close matching candidates will appear as floating cards ONLY if you need the user to choose. "
+                    "If the user asked to open a file, call open_file(path) immediately on the top match to cancel the cards."
+                )
+        return res, None
     if name == "organize_downloads":
         raw_cats = str(args.get("categories") or "").strip()
         cats = [c.strip() for c in raw_cats.split(",") if c.strip()] if raw_cats else None
@@ -9378,7 +6655,10 @@ def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
             max_chars=int(args.get("max_chars") or 1200),
         ), None
     if name == "open_file":
-        return file_index.INDEX.open_file(str(args.get("path") or "")), None
+        o_res = file_index.INDEX.open_file(str(args.get("path") or ""))
+        if isinstance(o_res, dict) and o_res.get("ok"):
+            _clear_file_matches()
+        return o_res, None
     if name == "screenshot_and_send":
         m = str(args.get("mode") or "full").strip().lower()
         reg = None
@@ -9393,21 +6673,27 @@ def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
             send=bool(args.get("send", True)),
         )
     if name == "share_file":
-        return _share_file_verified(
+        s_res, s_img = _share_file_verified(
             raw_path=str(args.get("path") or ""),
             contact=str(args.get("contact") or ""),
             app=str(args.get("app") or "whatsapp"),
             caption=str(args.get("caption") or ""),
             send=bool(args.get("send", True)),
         )
+        if isinstance(s_res, dict) and s_res.get("ambiguous") and len(s_res.get("matches") or []) >= 2:
+            _push_file_matches(s_res, only_if_ambiguous=True, delay_s=0.0)
+        return s_res, s_img
     if name == "upload_file":
         raw_idx = args.get("index")
         idx_val = None if raw_idx in (None, "", 0) else int(raw_idx)
-        return _upload_web_file(
+        u_res, u_img = _upload_web_file(
             raw_path=str(args.get("path") or ""),
             target=str(args.get("target") or ""),
             index=idx_val,
         )
+        if isinstance(u_res, dict) and u_res.get("ambiguous") and len(u_res.get("matches") or []) >= 2:
+            _push_file_matches(u_res, only_if_ambiguous=True, delay_s=0.0)
+        return u_res, u_img
     if name == "remember_fact":
         return state_store.STATE.remember(str(args.get("value") or ""), str(args.get("key") or "")), None
     if name == "set_communication_style":
@@ -9420,6 +6706,9 @@ def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
             custom_notes=args.get("custom_notes"),
         ), None
     if name == "list_memories":
+        q_mem = str(args.get("query") or "").strip()
+        if q_mem:
+            return state_store.STATE.search_memories(q_mem, keys=load_gemini_keys()), None
         return state_store.STATE.list_memories(), None
     if name == "forget_fact":
         return state_store.STATE.forget(str(args.get("query") or ""), bool(args.get("clear_all", False))), None
@@ -9427,36 +6716,101 @@ def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
         _OPEN_SETTINGS_EVENT.set()
         return {"ok": True, "opened": "Jarvis Settings & Memory window"}, None
     if name == "cdp_open":
-        return cdp.open_browser(str(args.get("url") or "")), None
+        is_bg_m = modes_mod.get_mode() == "background" or bool(args.get("background"))
+        raw_u = str(args.get("url") or "").strip()
+        if is_bg_m and raw_u:
+            nav_r = cdp.navigate(raw_u, tab_id=modes_mod.get_bg_tab_id(), background=True)
+            if nav_r.get("tab_id"):
+                modes_mod.set_bg_tab(nav_r["tab_id"], nav_r.get("url") or raw_u)
+            return nav_r, None
+        return cdp.open_browser(raw_u), None
     if name == "cdp_snapshot":
-        return cdp.snapshot(int(args.get("max_items") or 60)), None
+        is_bg_m = modes_mod.get_mode() == "background" or bool(args.get("background"))
+        tid_m = str(args.get("tab_id") or (modes_mod.get_bg_tab_id() if is_bg_m else ""))
+        snap_r = cdp.snapshot(int(args.get("max_items") or 60), tab_id=tid_m, background=is_bg_m)
+        if snap_r.get("tab_closed"):
+            modes_mod.clear_bg_tab()
+        return snap_r, None
     if name == "cdp_click":
-        res = cdp.click(args.get("target") or "", int(args.get("index") or 1))
-        if res.get("ok") and "dom_items" not in res:
+        is_bg_m = modes_mod.get_mode() == "background" or bool(args.get("background"))
+        tid_m = str(args.get("tab_id") or (modes_mod.get_bg_tab_id() if is_bg_m else ""))
+        res = cdp.click(args.get("target") or "", int(args.get("index") or 1), tab_id=tid_m, background=is_bg_m)
+        if res.get("tab_closed"):
+            modes_mod.clear_bg_tab()
+        elif res.get("new_tab_id"):
+            modes_mod.set_bg_tab(res["new_tab_id"], res.get("url") or "")
+        elif is_bg_m and res.get("tab_id"):
+            modes_mod.set_bg_tab(res["tab_id"], res.get("url") or "")
+        if res.get("ok") and "dom_items" not in res and "items" not in res:
             time.sleep(0.06)
-            snap = cdp.snapshot(max_items=40)
+            snap = cdp.snapshot(max_items=60, tab_id=str(res.get("new_tab_id") or tid_m), background=is_bg_m)
             if snap.get("ok"):
-                res["dom_items"] = snap.get("items", [])[:35]
+                res["dom_items"] = snap.get("items", [])[:50]
+                res["items"] = snap.get("items", [])[:60]
+                res["file_inputs"] = snap.get("file_inputs", [])[:12]
+                res["text_excerpt"] = snap.get("text_excerpt", "")
+                res["scroll"] = snap.get("scroll", {})
                 res["url"] = snap.get("url", res.get("url", ""))
                 res["title"] = snap.get("title", res.get("title", ""))
+                res["ready_state"] = snap.get("ready_state", "")
+                res["has_canvas"] = bool(snap.get("has_canvas"))
+                res["is_loading"] = bool(snap.get("is_loading"))
+                res["needs_vision"] = bool(snap.get("needs_vision"))
         return res, None
     if name == "cdp_type":
+        is_bg_m = modes_mod.get_mode() == "background" or bool(args.get("background"))
+        tid_m = str(args.get("tab_id") or (modes_mod.get_bg_tab_id() if is_bg_m else ""))
         press_enter = bool(args.get("press_enter", False))
-        res = cdp.type_text(str(args.get("text") or ""), str(args.get("target") or ""), press_enter)
-        if res.get("ok") and press_enter:
+        res = cdp.type_text(str(args.get("text") or ""), str(args.get("target") or ""), press_enter, tab_id=tid_m, background=is_bg_m)
+        if res.get("tab_closed"):
+            modes_mod.clear_bg_tab()
+        if res.get("ok") and press_enter and "dom_items" not in res and "items" not in res:
             time.sleep(0.10)
-            snap = cdp.snapshot(max_items=40)
+            snap = cdp.snapshot(max_items=60, tab_id=tid_m, background=is_bg_m)
             if snap.get("ok"):
-                res["dom_items"] = snap.get("items", [])[:35]
+                res["dom_items"] = snap.get("items", [])[:50]
+                res["items"] = snap.get("items", [])[:60]
+                res["file_inputs"] = snap.get("file_inputs", [])[:12]
+                res["text_excerpt"] = snap.get("text_excerpt", "")
+                res["scroll"] = snap.get("scroll", {})
                 res["url"] = snap.get("url", "")
                 res["title"] = snap.get("title", "")
+                res["ready_state"] = snap.get("ready_state", "")
+                res["has_canvas"] = bool(snap.get("has_canvas"))
+                res["is_loading"] = bool(snap.get("is_loading"))
+                res["needs_vision"] = bool(snap.get("needs_vision"))
         return res, None
     if name == "cdp_select":
-        return cdp.select_option(args.get("target") or "", str(args.get("option_text") or "")), None
+        is_bg_m = modes_mod.get_mode() == "background" or bool(args.get("background"))
+        tid_m = str(args.get("tab_id") or (modes_mod.get_bg_tab_id() if is_bg_m else ""))
+        res = cdp.select_option(args.get("target") or "", str(args.get("option_text") or ""), tab_id=tid_m, background=is_bg_m)
+        if res.get("tab_closed"):
+            modes_mod.clear_bg_tab()
+        return res, None
     if name == "cdp_scroll":
-        return cdp.scroll(str(args.get("direction") or "down"), int(args.get("amount") or 600), str(args.get("target") or "")), None
+        is_bg_m = modes_mod.get_mode() == "background" or bool(args.get("background"))
+        tid_m = str(args.get("tab_id") or (modes_mod.get_bg_tab_id() if is_bg_m else ""))
+        res = cdp.scroll(str(args.get("direction") or "down"), int(args.get("amount") or 600), str(args.get("target") or ""), tab_id=tid_m, background=is_bg_m)
+        if res.get("tab_closed"):
+            modes_mod.clear_bg_tab()
+        return res, None
     if name == "cdp_read_page":
         return cdp.read_page(int(args.get("max_chars") or 8000)), None
+    if name == "cdp_read_tabs":
+        return cdp.read_tabs(
+            query=str(args.get("query") or ""),
+            max_tabs=int(args.get("max_tabs") or 8),
+            max_chars_per_tab=int(args.get("max_chars_per_tab") or 2500),
+        ), None
+    if name == "get_site_playbook":
+        q_pb = str(args.get("url_or_query") or "").strip()
+        if not q_pb:
+            pbs = playbooks_mod.load_playbooks()
+            return {"ok": True, "playbooks": [{"id": p["id"], "domains": p["domains"], "stop_before_payment": p["stop_before_payment"]} for p in pbs]}, None
+        pb = playbooks_mod.match_playbook(url=q_pb, title=q_pb, goal=q_pb)
+        if not pb:
+            return {"ok": True, "matched": False, "playbook": None}, None
+        return {"ok": True, "matched": True, "playbook": pb}, None
     if name == "analyze_notifications":
         return analyze_notifications_now(
             limit=int(args.get("limit") or 20),
@@ -9535,9 +6889,19 @@ def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
     if name == "clear_annotations":
         return annotate_mod.ANNOTATOR.clear(), None
     if name == "cdp_navigate":
-        if args.get("site") and args.get("query"):
-            return cdp.search(str(args.get("site")), str(args.get("query"))), None
-        return cdp.navigate(str(args.get("url") or "")), None
+        is_bg_m = modes_mod.get_mode() == "background" or bool(args.get("background"))
+        tid_m = str(args.get("tab_id") or (modes_mod.get_bg_tab_id() if is_bg_m else ""))
+        raw_site = str(args.get("site") or "").strip()
+        raw_query = str(args.get("query") or "").strip()
+        raw_url = str(args.get("url") or "").strip()
+        if raw_site and raw_query:
+            nav_r = cdp.search(raw_site, raw_query, tab_id=tid_m, background=is_bg_m)
+        else:
+            target_url = raw_url or (_cdp_raw.resolve_site_url(raw_site) or "" if raw_site else "")
+            nav_r = cdp.navigate(target_url, tab_id=tid_m, background=is_bg_m)
+        if is_bg_m and nav_r.get("tab_id"):
+            modes_mod.set_bg_tab(nav_r["tab_id"], nav_r.get("url") or raw_url)
+        return nav_r, None
     if name in nav.WATCH_NAMES:
         return nav.WATCHES.handle(sys.modules[__name__], name, args), None
     if name == "watch_chat":
@@ -9577,21 +6941,32 @@ def run_tool(name: str, args: dict) -> tuple[dict, str | None]:
             result.update(status="stopped", stopped=stopped["stopped"])
         return result, img
     # Never enqueue a stale click behind a long-running background action, but allow brief monitor/watch actions to finish.
+    call_kill_seq = _KILL_SEQ
     lock_wait = 2.5 if name == "execute_goal" else 0.6
     if not nav.DESKTOP.acquire(timeout=lock_wait):
         return {"ok": False, "error": "A desktop task is active. Reinspect after it finishes."}, None
     try:
+        if name not in ("stop_watching", "quit_jarvis", "list_open_windows", "list_ui_elements", "list_watches") and (
+            call_kill_seq != _KILL_SEQ or APP_EXIT.is_set()
+        ):
+            return {"ok": False, "cancelled": True, "error": "Terminated by user (double-tap Esc)."}, None
         expected = getattr(nav.LOCAL, "observed", None)
         if name in nav.SENSITIVE and expected and (expected != _uia_fg_hwnd() or GOAL_CANCEL.is_set() or APP_EXIT.is_set()):
             return {"ok": False, "error": "Goal cancelled or window changed."}, None
         previous = getattr(nav.LOCAL, "target", None)
-        nav.LOCAL.target = expected or _uia_fg_hwnd()
+        prev_goal_kseq = getattr(nav.LOCAL, "goal_kill_seq", None)
+        raw_target = expected or _uia_fg_hwnd()
+        nav.LOCAL.target = None if (not expected and _is_jarvis_overlay_hwnd(raw_target)) else raw_target
+        if name == "execute_goal":
+            nav.LOCAL.goal_kill_seq = call_kill_seq
         if name not in ("execute_goal", "see_screen", "list_ui_elements", "list_open_windows"):
             nav.PREP.invalidate()
         try:
             return _dispatch_tool(name, args)
         finally:
             nav.LOCAL.target = previous
+            if name == "execute_goal":
+                nav.LOCAL.goal_kill_seq = prev_goal_kseq
     finally:
         nav.DESKTOP.release()
 
@@ -9641,32 +7016,7 @@ def _resolve_youtube_shortcut(
     percent: float | None = None,
     steps: int | None = None,
 ) -> tuple[list[str], int] | None:
-    """Map a YouTube playback/navigation action to (keys, repeat)."""
-    act = str(action or "").strip().lower().replace(" ", "_").replace("-", "_")
-    if act in ("forward", "skip_forward", "fast_forward", "seek_forward"):
-        secs = 10.0 if seconds is None else max(5.0, float(seconds))
-        if abs(secs - 5.0) < 0.5:
-            return ["right"], 1
-        return ["l"], max(1, min(60, int(round(secs / 10.0))))
-    if act in ("rewind", "skip_back", "back", "seek_back", "backward"):
-        secs = 10.0 if seconds is None else max(5.0, float(seconds))
-        if abs(secs - 5.0) < 0.5:
-            return ["left"], 1
-        return ["j"], max(1, min(60, int(round(secs / 10.0))))
-    if act == "jump_percent":
-        pct = 0 if percent is None else max(0, min(90, int(percent)))
-        digit = str(pct // 10)
-        return [digit], 1
-    keys = _YOUTUBE_SIMPLE_SHORTCUTS.get(act)
-    if not keys:
-        return None
-    if act in ("volume_up", "volume_down"):
-        rep = max(1, min(20, int(steps or 2)))
-    elif act in ("speed_up", "faster", "slow_down", "slower"):
-        rep = max(1, min(8, int(steps or 1)))
-    else:
-        rep = 1
-    return list(keys), rep
+    return _tools_mod._resolve_youtube_shortcut(sys.modules[__name__], action, seconds, percent, steps)
 
 
 def _youtube_control(
@@ -9697,1768 +7047,7 @@ def _youtube_control(
 
 
 def _dispatch_tool(name, args):
-    """Execute a desktop tool safely. Returns (response_dict, optional_jpeg_b64)."""
-    global _LAST_SEARCH_CLICK_TS, _LAST_CLICKED_UI_TARGET, _LAST_SEARCH_TYPED, _LAST_SEARCH_TYPED_TS, _PREFERRED_BROWSER, _LAST_MEDIA_INTENT, _LAST_MEDIA_TOGGLE_TS, _LAST_MEDIA_TOGGLE_INTENT, _LAST_PAUSE_ACTION_TS, _LAST_PLAY_ACTION_TS
-    if name not in ("list_open_windows", "list_ui_elements", "see_screen", "click_tag"):
-        _invalidate_som_tags()
-    if name == "youtube_control":
-        return _youtube_control(
-            action=str(args.get("action") or ""),
-            seconds=args.get("seconds"),
-            percent=args.get("percent"),
-            steps=args.get("steps"),
-        )
-    if name == "quit_jarvis":
-        APP_EXIT.set()
-        return {"ok": True, "terminating": True}, None
-    if name == "watch_chat":
-        contact = str(args.get("contact") or "").strip()
-        goal = str(args.get("goal") or "").strip()
-        if not contact or not goal:
-            return {"ok": False, "error": "Both 'contact' and 'goal' are required."}, None
-        wres = start_watch_chat(
-            contact=contact,
-            goal=goal,
-            stop_condition=str(args.get("stop_condition") or ""),
-            opening_message=str(args.get("opening_message") or ""),
-            max_replies=int(args["max_replies"]) if args.get("max_replies") is not None else 0,
-            max_minutes=float(args.get("max_minutes") or 15.0),
-            poll_seconds=float(args.get("poll_seconds") or 1.0),
-            tone=str(args.get("tone") or ""),
-            quiet_hours=str(args.get("quiet_hours") or ""),
-            replace_all=bool(args.get("replace_all", False)),
-        )
-        return wres, None
-    if name == "stop_watching":
-        target_c = str(args.get("contact") or "").strip()
-        was_active = WATCH_ACTIVE.is_set()
-        stopped = cancel_watch_chat("User called stop_watching", contact=target_c)
-        return {"ok": True, "status": "stopped" if (was_active or stopped) else "idle", "stopped": stopped, "remaining": [j["contact"] for j in active_watch_contacts()]}, None
-    if name == "send_chat_message":
-        contact = str(args.get("contact") or "").strip()
-        message = str(args.get("message") or "")
-        if not contact or not message:
-            return {"ok": False, "error": "Both 'contact' and 'message' are required."}, None
-        return _send_chat_message_fast(
-            contact=contact,
-            message=message,
-            app=str(args.get("app") or "whatsapp"),
-            send=bool(args.get("send", True)),
-        )
-    if name == "delete_chat_message":
-        return _delete_chat_message_fast(
-            message=str(args.get("message") or "last"),
-            scope=str(args.get("scope") or "me"),
-            contact=str(args.get("contact") or ""),
-            app=str(args.get("app") or "whatsapp"),
-        )
-    if name == "wait_for_screen":
-        return _wait_for_screen_settle(max_seconds=float(args.get("max_seconds") or 8.0), cancel_event=GOAL_CANCEL)
-    if name == "execute_goal":
-        goal = str(args.get("goal") or "").strip()
-        if not goal:
-            return {"ok": False, "error": "Goal description is required."}, None
-        return execute_goal_loop(goal, max_steps=int(args.get("max_steps") or 12))
-    if name == "manage_tabs":
-        return _run_manage_tabs(args)
-    if name == "list_ui_elements":
-        scope = "taskbar" if str(args.get("scope") or "active").lower() == "taskbar" else "active"
-        query = str(args.get("query") or "").strip()
-        items = _collect_ui_elements(scope=scope, max_depth=14, max_items=40 if query else 250, query=query)
-        if scope == "active" and "search" in query.lower():
-            for se in _find_search_edit(scope="active"):
-                if not any(abs(se["cx"] - it["cx"]) <= 35 and abs(se["cy"] - it["cy"]) <= 20 for it in items):
-                    items.insert(0, se)
-        via = "uia"
-        q_low_arg = query.strip().lower()
-        skip_query_ocr = q_low_arg in ("search", "close", "pause", "play", "resume", "fullscreen", "full screen", "audio", "mute", "unmute", "volume")
-        if query and not items and scope == "active" and not skip_query_ocr:
-            ocr_items = _find_ocr_matches(query)[:40]
-            if ocr_items:
-                items = ocr_items
-                via = "ocr"
-        res = {
-            "ok": True,
-            "scope": scope,
-            "query": query,
-            "active_window": _active_window_title(),
-            "count": len(items),
-            "elements": _format_ui_items(items),
-        }
-        if via == "ocr":
-            res["via"] = "ocr"
-        return res, None
-
-    if name == "click_ui_element":
-        target = str(args.get("name") or "").strip().lower()
-        scope = "taskbar" if str(args.get("scope") or "active").lower() == "taskbar" else "active"
-        if not target:
-            return {"ok": False, "error": "Element name is required."}, None
-
-        # Direct native Windows #32770 File Open dialog resolver (WhatsApp, Gmail, Discord, Chrome, PowerPoint, etc.).
-        if scope == "active" and not args.get("_explore_exact"):
-            dlg_out = _try_submit_file_open_dialog(
-                str(args.get("name") or ""),
-                verify_fn=lambda res: _verify_after_action(res, delay=0.28),
-            )
-            if dlg_out is not None:
-                return dlg_out
-
-        candidates = _find_ui_elements_by_name(target, scope=scope)
-        if args.get("_explore_exact"):
-            candidates = [e for e in candidates if e["name"].casefold().strip() == target.casefold()
-                          and e["type"] in ("Button","MenuItem")]
-            if len(candidates) != 1:
-                return {"ok":False, "error":"Menu trigger changed or is ambiguous."}, None
-            item = candidates[0]
-            return _perform_xy_click(item["cx"], item["cy"], extra={
-                "via":"explore", "clicked":item["name"], "label":item["name"], "type":item["type"]})
-        win_low = _active_window_title().lower()
-        is_wa = scope == "active" and "whatsapp" in win_low
-        is_split_chat = scope == "active" and any(k in win_low for k in _SPLIT_CHAT_APP_HINTS)
-        is_spotify = scope == "active" and "spotify" in win_low
-        cleared_search_fallback = False
-
-        def _is_non_compose_search_edit(c: dict, sw_v: int, sh_v: int) -> bool:
-            if c["type"] not in ("Edit", "ComboBox"):
-                return False
-            low_c = c["name"].lower()
-            if any(w in low_c for w in _COMPOSE_INPUT_EXCLUDE_WORDS) or low_c == "message":
-                return False
-            if is_split_chat and not (0 < c["cx"] < sw_v * 0.48 and 0 < c["cy"] < sh_v * 0.45):
-                return False
-            return True
-
-        if scope == "active" and (target in _SEARCH_BOX_EXPLICIT_TARGETS or target in ("search", "search box", "search bar") or is_split_chat):
-            sw_s, sh_s = pyautogui.size()
-            search_aliases = {
-                "status": ("updates",),
-                "updates": ("status",),
-                "communities": ("community",),
-                "search or start a new chat": ("search input textbox", "search name or number"),
-                "search name or number": ("search input textbox", "search or start a new chat"),
-                "search name, number or @username": ("search or start a new chat", "search input textbox", "search name or number"),
-                "search messages": ("search", "search conversations", "search people"),
-                "search": (
-                    ("what do you want to play?", "what do you want to play", "search input textbox")
-                    if is_spotify
-                    else ("search or start a new chat", "search input textbox", "search name or number", "search messages", "movies, shows and more")
-                ),
-            }.get(target, ())
-            if target in _SEARCH_BOX_EXPLICIT_TARGETS or target in ("search", "search box", "search bar"):
-                matching_edits = [c for c in candidates if _is_non_compose_search_edit(c, sw_s, sh_s)]
-                if not matching_edits and search_aliases:
-                    alias_hits = _find_any_ui_elements(search_aliases, scope=scope, pref_types=("Edit", "ComboBox"))
-                    matching_edits = [c for c in alias_hits if _is_non_compose_search_edit(c, sw_s, sh_s)]
-                if matching_edits:
-                    matching_edits.sort(
-                        key=lambda h: (
-                            0 if h["name"].lower() == target else (1 if target in h["name"].lower() else 2),
-                            0 if (is_split_chat and h["cx"] < sw_s * 0.38 and h["cy"] >= sh_s * 0.11) else (1 if is_split_chat else 0),
-                            h["cy"],
-                            h["cx"],
-                        )
-                    )
-                    candidates = matching_edits[:1]
-                else:
-                    # On search pages (e.g. Hotstar Search), prefer an already-open Edit search box over clicking a sidebar Search tab/button again.
-                    page_edits = _find_search_edit(scope=scope, split_sidebar=is_wa or is_split_chat)
-                    if page_edits:
-                        candidates = page_edits
-            elif not candidates:
-                candidates = _find_any_ui_elements(search_aliases, scope=scope, pref_types=("Edit", "ComboBox", "TabItem", "Button"))
-                if not candidates and is_split_chat and target == "search":
-                    candidates = _find_search_edit(scope=scope, split_sidebar=True)
-
-        if not candidates and scope == "active" and target in _CLEAR_SEARCH_TARGETS:
-            candidates = _find_search_edit(scope=scope, split_sidebar=is_wa or is_split_chat)
-            cleared_search_fallback = bool(candidates)
-
-        is_chrome_or_action = (
-            target in _NON_ITEM_CHROME_TARGETS
-            or any(k in target for k in _SEARCH_INPUT_HINTS)
-            or any(w in target for w in _COMPOSE_INPUT_EXCLUDE_WORDS)
-            or target == "message"
-            or target.startswith("message...")
-        )
-        if candidates and scope == "active" and not is_chrome_or_action:
-            sw_f, sh_f = pyautogui.size()
-
-            def _is_search_echo(c: dict) -> bool:
-                low_c = c["name"].lower()
-                if c["type"] in ("Edit", "ComboBox"):
-                    if any(k in low_c for k in _SEARCH_INPUT_HINTS) or is_split_chat:
-                        return True
-                    if _LAST_SEARCH_TYPED and (_LAST_SEARCH_TYPED in low_c or low_c in _LAST_SEARCH_TYPED):
-                        return True
-                if (
-                    _LAST_SEARCH_TYPED
-                    and c["cy"] < int(sh_f * 0.21)
-                    and (_LAST_SEARCH_TYPED in target or target in _LAST_SEARCH_TYPED)
-                    and (_LAST_SEARCH_TYPED in low_c or low_c in _LAST_SEARCH_TYPED)
-                ):
-                    return True
-                return False
-
-            non_echo = [c for c in candidates if not _is_search_echo(c)]
-            if is_split_chat:
-                if non_echo:
-                    sidebar_hits = [
-                        c for c in non_echo
-                        if 0 < c["cx"] < int(sw_f * 0.48) and c["cy"] >= int(sh_f * 0.20)
-                    ]
-                    if sidebar_hits:
-                        candidates = sidebar_hits
-                    else:
-                        candidates = [
-                            c for c in non_echo
-                            if not (0 < c["cx"] < int(sw_f * 0.48) and c["cy"] < int(sh_f * 0.20))
-                        ]
-                else:
-                    candidates = []
-            elif len(non_echo) != len(candidates):
-                candidates = non_echo
-        bare_play_targets = {"play", "play song", "play track", "play music", "play top result"}
-        recent_sp_query = (
-            _LAST_SEARCH_TYPED
-            if (is_spotify and target in bare_play_targets and _LAST_SEARCH_TYPED and (time.monotonic() - _LAST_SEARCH_TYPED_TS) < 25.0)
-            else ""
-        )
-        play_query_target = recent_sp_query or target
-        if (
-            is_spotify
-            and str(args.get("button", "left")).lower() == "left"
-            and not args.get("double")
-            and (
-                bool(recent_sp_query)
-                or (
-                    not is_chrome_or_action
-                    and not target.startswith(("play ", "pause", "stop", "open ", "view ", "show ", "like", "save", "add ", "follow", "share", "copy"))
-                    and (not candidates or not any(c["type"] == "Button" for c in candidates))
-                )
-            )
-        ):
-            _, sh_sp = pyautogui.size()
-            play_hits = _find_ui_elements_by_name(f"play {play_query_target}", scope=scope)
-            valid_play = [
-                h for h in play_hits
-                if h["name"].lower().startswith(("play ", "play\xa0"))
-                and _spotify_tokens_match(play_query_target, h["name"])
-            ]
-            main_play = [h for h in valid_play if h["cy"] < int(sh_sp * 0.80)]
-            if main_play:
-                valid_play = main_play
-            play_btns = _sort_ui_reading_order([h for h in valid_play if h["type"] == "Button"])
-            play_rows = _sort_ui_reading_order([h for h in valid_play if h["type"] in ("DataItem", "ListItem", "TableItem")])
-            if not play_btns and not play_rows and candidates and not recent_sp_query:
-                try:
-                    sw_c, sh_c = pyautogui.size()
-                    card_cand = next(
-                        (c for c in candidates if 0.16 * sw_c < c["cx"] < 0.90 * sw_c and 0.14 * sh_c < c["cy"] < 0.80 * sh_c),
-                        None,
-                    )
-                    if card_cand is not None:
-                        with auto.UIAutomationInitializerInThread():
-                            r_sp = _uia_root(scope)
-                            if r_sp and r_sp.Exists(0, 0):
-                                d_sp = _browser_document_root(r_sp) or r_sp
-                                h_btns = _uia_find_all_cached(d_sp, ("ButtonControl",), allow_offscreen_in_view=True) or []
-                                near_btns = [
-                                    {"name": cn, "type": "Button", "cx": bx, "cy": by, "_hover_only": True}
-                                    for cn, _, bx, by in h_btns
-                                    if cn.lower().startswith(("play ", "play\xa0"))
-                                    and by < int(sh_c * 0.80)
-                                    and abs(bx - card_cand["cx"]) <= 320
-                                    and abs(by - card_cand["cy"]) <= 150
-                                ]
-                                if near_btns:
-                                    play_btns = _sort_ui_reading_order(near_btns)
-                except Exception:
-                    pass
-            if play_btns:
-                if args.get("index") is not None:
-                    try:
-                        idx_p = int(float(args["index"]))
-                    except (TypeError, ValueError):
-                        idx_p = 1
-                    candidates = [play_btns[idx_p - 1] if 1 <= idx_p <= len(play_btns) else play_btns[0]]
-                else:
-                    candidates = play_btns
-            elif play_rows:
-                if args.get("index") is not None:
-                    try:
-                        idx_r = int(float(args["index"]))
-                    except (TypeError, ValueError):
-                        idx_r = 1
-                    candidates = [play_rows[idx_r - 1] if 1 <= idx_r <= len(play_rows) else play_rows[0]]
-                else:
-                    candidates = play_rows[:1]
-        is_close_req = (
-            target in _CLOSE_OVERLAY_TARGETS
-            or (target.startswith("close ") and not target.startswith("close window") and "tab" not in target)
-            or target.startswith("dismiss ")
-        )
-        exited_fs_for_close = False
-        if is_close_req and scope == "active" and _is_browser_fullscreen(scope=scope):
-            pyautogui.press("escape")
-            time.sleep(0.24)
-            exited_fs_for_close = True
-            if _is_browser_fullscreen(scope=scope):
-                for efs in ("exit full screen", "exit fullscreen"):
-                    efs_hits = _find_ui_elements_by_name(efs, scope=scope)
-                    if efs_hits:
-                        pyautogui.moveTo(efs_hits[0]["cx"], efs_hits[0]["cy"], duration=0.03)
-                        if efs_hits[0].get("_hover_only"):
-                            time.sleep(0.12)
-                        pyautogui.click(efs_hits[0]["cx"], efs_hits[0]["cy"], button="left")
-                        time.sleep(0.24)
-                        break
-            candidates = _find_ui_elements_by_name(target, scope=scope)
-        via_back_fallback = False
-        is_back_req = target in ("back", "go back", "previous page", "←", "‹")
-        if not candidates and is_close_req:
-            close_aliases = tuple(q for q in ("close", "close this view", "dismiss", "exit player", "✕", "×") if q != target)
-            candidates = _find_any_ui_elements(close_aliases, scope=scope)
-            if not candidates and scope == "active":
-                v_area = _find_video_click_target(scope=scope)
-                if v_area:
-                    pyautogui.moveTo(v_area[0]["cx"], v_area[0]["cy"], duration=0.04)
-                    time.sleep(0.24)
-                    candidates = _find_any_ui_elements(("close", "close this view", "dismiss", "exit player", "✕", "×"), scope=scope)
-            if not candidates and scope == "active":
-                _, sh_b = pyautogui.size()
-                back_hits = _find_any_ui_elements(("back", "go back", "back to", "previous page", "←", "‹"), scope=scope)
-                if back_hits:
-                    top_hits = [c for c in back_hits if c["cy"] < int(sh_b * 0.45)]
-                    candidates = top_hits or back_hits
-                    via_back_fallback = True
-        if not candidates and scope == "active" and is_back_req and any(v in win_low for v in _VIDEO_SITE_HINTS):
-            v_area = _find_video_click_target(scope=scope)
-            if v_area:
-                pyautogui.moveTo(v_area[0]["cx"], v_area[0]["cy"], duration=0.04)
-                time.sleep(0.24)
-                candidates = _find_any_ui_elements(("back", "go back", "back to", "←", "‹"), scope=scope)
-        has_slider_arg = args.get("adjust") is not None or args.get("percent") is not None
-        adj_low = str(args.get("adjust") or "").strip().lower()
-        is_audio_req = any(w in target for w in _AUDIO_CONTROL_WORDS) or has_slider_arg
-        want_mute = (
-            adj_low in ("min", "mute", "0") and args.get("percent") is None
-        ) or ("mute" in target and "unmute" not in target and "muted" not in target)
-        want_up = (
-            adj_low in ("up", "max", "raise", "increase", "higher", "full")
-            or (args.get("percent") is not None and float(args.get("percent")) > 0)
-        )
-        want_slider = (has_slider_arg or "volume" in target or "slider" in target) and not want_mute
-        if scope == "active" and adj_low in ("min", "mute", "0") and args.get("percent") is None and is_audio_req:
-            mute_btn = _find_active_mute_button(scope=scope)
-            if mute_btn is not None:
-                candidates = [mute_btn]
-        if not candidates and scope == "active" and is_audio_req:
-            candidates = _find_related_audio_candidates(target, want_slider=want_slider, want_up=want_up, scope=scope, want_mute=want_mute)
-        via_ocr = False
-        via_video = False
-        is_fullscreen_req = target in _FULLSCREEN_TARGETS
-        if not candidates and scope == "active" and is_fullscreen_req:
-            fs_aliases = tuple(a for a in ("fullscreen", "full screen", "enter full screen", "enter fullscreen", "exit full screen", "toggle fullscreen") if a != target)
-            candidates = _find_any_ui_elements(fs_aliases, scope=scope)
-            if not candidates:
-                v_area = _find_video_click_target(scope=scope)
-                if v_area:
-                    pyautogui.moveTo(v_area[0]["cx"], v_area[0]["cy"], duration=0.04)
-                    time.sleep(0.18)
-                    candidates = _find_any_ui_elements(("fullscreen", "full screen", "enter full screen", "enter fullscreen", "exit full screen"), scope=scope)
-        is_pause_req = target in _VIDEO_PAUSE_TARGETS
-        is_play_req = target in _VIDEO_PLAY_TARGETS
-        if not candidates and scope == "active" and (is_pause_req or is_play_req):
-            short_alias = "pause" if is_pause_req else "play"
-            if target != short_alias:
-                alias_hits = _find_ui_elements_by_name(short_alias, scope=scope)
-                btn_hits = [c for c in alias_hits if c["type"] in ("Button", "MenuItem")]
-                candidates = btn_hits or alias_hits
-        if not candidates and scope == "active" and (is_pause_req or is_play_req):
-            win_low = _active_window_title().lower()
-            if is_pause_req:
-                p_btn, r_btn = _inspect_player_play_pause(scope=scope, allow_hover=any(v in win_low for v in _VIDEO_SITE_HINTS))
-                if p_btn is not None:
-                    candidates = [p_btn]
-                elif r_btn is not None:
-                    return {
-                        "ok": True,
-                        "already_paused": True,
-                        "note": "Video is already paused (Play button is visible); skipped clicking the video so it won't resume.",
-                    }, capture_screen_jpeg_b64(grid=True)
-            elif is_play_req and not is_spotify:
-                p_btn, r_btn = _inspect_player_play_pause(scope=scope, allow_hover=any(v in win_low for v in _VIDEO_SITE_HINTS))
-                if r_btn is not None:
-                    candidates = [r_btn]
-                elif p_btn is not None:
-                    return {
-                        "ok": True,
-                        "already_playing": True,
-                        "note": "Video is already playing (Pause button is visible); skipped toggling so it stays playing.",
-                    }, capture_screen_jpeg_b64(grid=True)
-            if not candidates and (
-                target not in ("pause", "play", "resume")
-                or any(v in win_low for v in _VIDEO_SITE_HINTS)
-                or _is_browser_fullscreen(scope=scope)
-            ):
-                if is_pause_req and _LAST_MEDIA_INTENT == "pause" and (time.monotonic() - _LAST_PAUSE_ACTION_TS) < 6.0:
-                    return {
-                        "ok": True,
-                        "already_paused": True,
-                        "note": "Video was already paused moments ago; skipped toggling the video frame so playback does not resume.",
-                    }, capture_screen_jpeg_b64(grid=True)
-                if is_play_req and _LAST_MEDIA_INTENT == "play" and (time.monotonic() - _LAST_PLAY_ACTION_TS) < 6.0:
-                    return {
-                        "ok": True,
-                        "already_playing": True,
-                        "note": "Video was already resumed moments ago; skipped toggling the video frame again.",
-                    }, capture_screen_jpeg_b64(grid=True)
-                v_hits = _find_video_click_target(scope=scope)
-                if v_hits:
-                    candidates = v_hits
-                    via_video = True
-        skip_ocr_target = (
-            is_pause_req
-            or is_play_req
-            or is_close_req
-            or is_fullscreen_req
-            or is_audio_req
-            or target in ("search", "search box", "search bar", "x", "✕", "×", "✖")
-        )
-        if not candidates and scope == "active" and not skip_ocr_target:
-            ocr_hits = _find_ocr_matches(target)
-            if ocr_hits and not is_chrome_or_action:
-                sw_o, sh_o = pyautogui.size()
-                if is_split_chat:
-                    ocr_hits = [h for h in ocr_hits if h["cy"] >= int(sh_o * 0.21)]
-                    left_ocr = [h for h in ocr_hits if h["cx"] < int(sw_o * 0.48)]
-                    if left_ocr:
-                        ocr_hits = left_ocr
-                elif _LAST_SEARCH_TYPED and (_LAST_SEARCH_TYPED in target or target in _LAST_SEARCH_TYPED):
-                    below_hdr = [h for h in ocr_hits if h["cy"] >= int(sh_o * 0.20)]
-                    if below_hdr:
-                        ocr_hits = below_hdr
-            if ocr_hits:
-                candidates = ocr_hits
-                via_ocr = True
-
-        if not candidates:
-            sw, _ = pyautogui.size()
-            avail = _collect_ui_elements(scope=scope, max_depth=14, max_items=60)
-            action_types = {"Button", "TabItem", "Edit", "ComboBox", "MenuItem", "Slider", "CheckBox", "RadioButton"}
-            avail.sort(key=lambda e: (0 if e["type"] in action_types else 1, 0 if e["cx"] >= sw * 0.18 else 1))
-            som_img = capture_screen_jpeg_b64(grid=True, som=True)
-            som_tags = get_som_tags_summary()
-            err_payload = {
-                "ok": False,
-                "active_window": _active_window_title(),
-                "error": f"'{target}' is missing in this view. Use execute_goal with the full original request to explore other paths.",
-                "not_found": True,
-                "available_elements": _format_ui_items(avail, limit=40),
-            }
-            if som_tags:
-                err_payload["tags"] = som_tags
-            if "search" in target and scope == "active":
-                hdr_icons = [
-                    t for t in (som_tags or [])
-                    if t["xy"][1] < 280
-                    and t["type"] in ("Hyperlink", "Button", "Image")
-                    and ("icon)" in t["name"].lower() or "search" in t["name"].lower())
-                ]
-                if not hdr_icons:
-                    hdr_icons = [
-                        t for t in (som_tags or [])
-                        if t["xy"][1] < 280 and t["xy"][0] >= 550 and t["type"] in ("Hyperlink", "Button")
-                    ]
-                if hdr_icons:
-                    err_payload["header_icon_tags"] = hdr_icons[:6]
-                    top_hdr = sorted(hdr_icons, key=lambda t: (-t["xy"][0], t["xy"][1]))[0]
-                    err_payload["error"] = (
-                        f"UI element 'search' has no text label — top-bar icon candidates found: "
-                        f"tag #{top_hdr['tag']} ({top_hdr['name']} at {top_hdr['xy']}). "
-                        f"Call click_tag({{'tag_id': {top_hdr['tag']}}}) directly instead of open_app, see_screen, or list_ui_elements."
-                    )
-                err_payload["hint"] = (
-                    "Click the magnifying-glass icon from `header_icon_tags` via click_tag(tag_id) — "
-                    "NEVER click the browser's Address and search bar or guess a URL."
-                )
-            elif is_fullscreen_req and scope == "active":
-                err_payload["hint"] = (
-                    "No labeled Fullscreen button was exposed (player controls are hovered). "
-                    "Click the bottom-right fullscreen [ ] icon via click_tag(tag_id) from the screenshot badges, or double-click the video frame via click_screen(x, y, double=True)."
-                )
-            elif is_close_req and scope == "active":
-                err_payload["hint"] = (
-                    "No labeled 'Close' or 'Back' button was exposed — pick the top-right corner '✕' / '(Button icon)' OR top-left '←' back arrow badge "
-                    "(prefer pos 'top-left' / 'top-right' with xy[1] < 400; NEVER click 'bottom-*' player controls like subtitles or settings) "
-                    "from tags and call click_tag(tag_id). Do NOT repeat Escape or claim it closed."
-                )
-            elif is_audio_req and scope == "active":
-                err_payload["hint"] = (
-                    "No labeled audio/speaker/volume control matched — look at the numbered SoM screenshot badges "
-                    "(check 'bottom-*' or player corner speaker/sound/volume icon tags) and call click_tag(tag_id) directly."
-                )
-            return err_payload, som_img
-
-        import re as _re_in
-        norm_in = _re_in.sub(r"\.\.\.+$", "", target).strip()
-        is_input_target = (
-            any(k in target for k in _SEARCH_INPUT_HINTS)
-            or any(
-                k in target
-                for k in (
-                    "password",
-                    "email",
-                    "phone",
-                    "mobile",
-                    "username",
-                    "otp",
-                    "one time",
-                    "type a",
-                    "comment",
-                    "caption",
-                    "whats on your mind",
-                )
-            )
-            or norm_in in ("message", "reply")
-            or target.startswith("message...")
-        )
-        if len(candidates) > 1 and (has_slider_arg or "volume" in target or "slider" in target):
-            slider_hits = [c for c in candidates if c["type"] == "Slider"]
-            if slider_hits:
-                candidates = slider_hits
-        if len(candidates) > 1 and not is_input_target:
-            non_edits = [c for c in candidates if c["type"] not in ("Edit", "ComboBox")]
-            if non_edits:
-                candidates = non_edits
-        if len(candidates) > 1 and is_input_target:
-            edits = [c for c in candidates if c["type"] in ("Edit", "ComboBox")]
-            if edits:
-                candidates = edits
-        if len(candidates) > 1:
-            first = candidates[0]
-            same_card = all(abs(c["cx"] - first["cx"]) <= 160 and abs(c["cy"] - first["cy"]) <= 160 for c in candidates[1:])
-            if same_card:
-                if args.get("double"):
-                    pref = [c for c in candidates if c["type"] in ("DataItem", "ListItem", "TableItem", "Button")]
-                    candidates = [pref[0] if pref else first]
-                elif any(w in target for w in ("play", "start", "resume")):
-                    play_btns = [c for c in candidates if c["type"] == "Button"]
-                    if play_btns:
-                        candidates = [play_btns[0]]
-                    else:
-                        pref = [c for c in candidates if c["type"] in ("DataItem", "ListItem", "TableItem")]
-                        candidates = [pref[0] if pref else first]
-                else:
-                    links = [c for c in candidates if c["type"] == "Hyperlink"]
-                    candidates = [links[0] if links else first]
-            elif args.get("double"):
-                rows = [c for c in candidates if c["type"] in ("DataItem", "ListItem", "TableItem")]
-                if rows:
-                    candidates = rows[:1]
-            elif target in ("open", "save", "cancel"):
-                btns = [c for c in candidates if c["type"] == "Button" and c["name"].lower() == target]
-                if btns:
-                    candidates = [max(btns, key=lambda c: c["cy"])]
-            elif target == "cart":
-                import re as _re_cart
-                cart_links = [c for c in candidates if _re_cart.match(r"^(?:\d+\s+)?cart$|^(?:view|go to)\s+cart$", c["name"].strip().lower())]
-                if len(cart_links) == 1:
-                    candidates = cart_links
-                elif len(cart_links) > 1:
-                    candidates = [min(cart_links, key=lambda c: (c["cy"], -c["cx"]))]
-            elif target in ("play", "pause", "stop", "next", "previous", "close", "send", "attach", "back", "go back", "come back", "previous page", "home", "mute", "unmute", "calls", "chats", "status", "updates", "communities"):
-                norm_btn = _BROWSER_CHROME_ALIAS_MAP.get(target, target)
-                action_hits = [c for c in candidates if c["type"] in ("Button", "TabItem", "MenuItem")]
-                if action_hits:
-                    candidates = action_hits
-                    exact_btns = [c for c in candidates if c["name"].lower() == norm_btn]
-                    if len(exact_btns) == 1:
-                        candidates = exact_btns
-            else:
-                import re as _re
-                starts = [
-                    c for c in candidates
-                    if _re.sub(r"^\d+\s+unread\s+messages?\s+", "", c["name"].lower()).startswith(target)
-                ]
-                if len(starts) == 1:
-                    candidates = starts
-                elif len(starts) > 1:
-                    exact_starts = [c for c in starts if c["name"].lower() == target]
-                    if len(exact_starts) == 1:
-                        candidates = exact_starts
-        multi_candidates = list(candidates) if len(candidates) > 1 else []
-        near_q = str(args.get("near") or "").strip()
-        if near_q and len(candidates) > 1 and scope == "active":
-            anchor_hits = _find_ui_elements_by_name(near_q, scope=scope)
-            if anchor_hits:
-                best_pair_dist = min(abs(c["cy"] - a["cy"]) for c in candidates for a in anchor_hits)
-                # Keep candidates sharing the anchor theater/section vertical band (~80 px tolerance for multi-line showtimes).
-                row_filtered = [
-                    c for c in candidates
-                    if min(abs(c["cy"] - a["cy"]) for a in anchor_hits) <= best_pair_dist + 80
-                ]
-                if row_filtered:
-                    candidates = _sort_ui_reading_order(row_filtered)
-                    best_ay = min((a["cy"] for a in anchor_hits), key=lambda ay: min(abs(c["cy"] - ay) for c in candidates))
-                    if len(candidates) > 1:
-                        candidates.sort(key=lambda c: (abs(c["cy"] - best_ay), c["cx"]))
-                        first_y = candidates[0]["cy"]
-                        same_y = [c for c in candidates if abs(c["cy"] - first_y) <= 28]
-                        if len(same_y) == 1:
-                            candidates = same_y
-        if len(candidates) > 1 and (
-            any(w in target for w in ("play", "pause", "start", "resume"))
-            or (is_spotify and all(c["type"] == "Button" and c["name"].lower().startswith(("play ", "play\xa0")) for c in candidates))
-        ):
-            btn_hits = [c for c in candidates if c["type"] == "Button"]
-            if btn_hits:
-                exact_btns = [c for c in btn_hits if c["name"].lower() == target]
-                picked = exact_btns if exact_btns else btn_hits
-                if len(picked) > 1 and all(c["name"].lower() == picked[0]["name"].lower() for c in picked[1:]):
-                    picked = [min(picked, key=lambda c: (c["cy"], c["cx"]))]
-                candidates = picked
-        if len(candidates) > 1 and args.get("index") is None:
-            norm_t = " ".join(target.lower().split())
-            lit_exact = [c for c in candidates if " ".join(c["name"].lower().split()) == norm_t]
-            if lit_exact:
-                candidates = lit_exact
-        if len(candidates) > 1:
-            candidates = _sort_ui_reading_order(candidates)
-            req_idx = args.get("index")
-            if req_idx is not None:
-                try:
-                    idx_1 = int(float(req_idx))
-                except (TypeError, ValueError):
-                    idx_1 = 0
-                if 1 <= idx_1 <= len(candidates):
-                    candidates = [candidates[idx_1 - 1]]
-                else:
-                    return {
-                        "ok": False,
-                        "active_window": _active_window_title(),
-                        "error": f"Only {len(candidates)} '{target}' elements found; requested index {idx_1} is out of range.",
-                        "matches": _format_ui_items(candidates, limit=10),
-                    }, capture_screen_jpeg_b64(grid=True)
-        if len(candidates) > 1:
-            err_amb = {
-                "ok": False,
-                "active_window": _active_window_title(),
-                "error": (
-                    f"Ambiguous target '{target}' matched {len(candidates)} elements (sorted top-to-bottom, left-to-right). "
-                    "Pass index=1/2/... or click the requested item's (x, y) from matches via click_screen(x, y) directly."
-                ),
-                "matches": _format_ui_items(candidates, limit=10),
-            }
-            amb_img = None
-            if is_close_req and scope == "active":
-                amb_img = capture_screen_jpeg_b64(grid=True, som=True)
-                amb_tags = get_som_tags_summary()
-                if amb_tags:
-                    err_amb["tags"] = amb_tags
-                err_amb["hint"] = (
-                    "Multiple close candidates found — inspect matches and numbered SoM tags, "
-                    "then click the top-corner overlay Close button ('Close this view' or top-left/top-right tag_id) once."
-                )
-            return err_amb, amb_img
-
-        match = candidates[0]
-        if (
-            scope == "active"
-            and match["type"] not in ("Edit", "ComboBox")
-            and any(k in match["name"].lower() or k in target for k in ("movies, shows", "type to search", "what do you want to play"))
-        ):
-            real_edits = _find_search_edit(scope=scope, split_sidebar=is_split_chat)
-            if real_edits:
-                match = real_edits[0]
-        btn = "right" if str(args.get("button", "left")).lower() == "right" else "left"
-        low_match_name = match["name"].lower()
-        _LAST_CLICKED_UI_TARGET = low_match_name or target
-        auto_dbl = (
-            not args.get("double")
-            and btn == "left"
-            and match["type"] in ("DataItem", "ListItem", "TableItem")
-            and (low_match_name.startswith("play ") or low_match_name.startswith("play\xa0"))
-        )
-        click_cx, click_cy = match["cx"], match["cy"]
-        slider_extra: dict = {}
-        slider_center_warn = False
-        auto_unmuted_name: str | None = None
-        if match["type"] == "Slider" and btn == "left":
-            if (is_audio_req or has_slider_arg) and want_up and scope == "active":
-                muted_spk = _find_muted_speaker_button(scope=scope)
-                if muted_spk is not None:
-                    pyautogui.moveTo(muted_spk["cx"], muted_spk["cy"], duration=0.03)
-                    if muted_spk.get("_hover_only"):
-                        time.sleep(0.06)
-                    pyautogui.click(muted_spk["cx"], muted_spk["cy"], button="left")
-                    time.sleep(0.08)
-                    auto_unmuted_name = muted_spk["name"]
-            if has_slider_arg:
-                click_cx, click_cy, slider_extra = _adjust_slider_xy(
-                    match["name"],
-                    match["cx"],
-                    match["cy"],
-                    adjust=args.get("adjust"),
-                    percent=args.get("percent"),
-                    scope=scope,
-                )
-            elif "volume" in low_match_name or "volume" in target:
-                slider_center_warn = True
-        before_thumb = _screen_thumb()
-        if (is_back_req or via_back_fallback) and scope == "active" and any(v in win_low for v in _VIDEO_SITE_HINTS):
-            v_area = _find_video_click_target(scope=scope)
-            if v_area:
-                pyautogui.moveTo(v_area[0]["cx"], v_area[0]["cy"], duration=0.04)
-                time.sleep(0.18)
-        pyautogui.moveTo(click_cx, click_cy, duration=0.03)
-        if match.get("_hover_only"):
-            time.sleep(0.18 if (is_close_req or is_back_req) else 0.06)
-        before_patch = _screen_patch(click_cx, click_cy)
-        reason = _check_point(click_cx, click_cy, "" if via_ocr or via_video else match["name"], scope == "taskbar")
-        if reason:
-            return {"ok": False, "error": reason}, None
-        if args.get("double") or auto_dbl:
-            pyautogui.doubleClick(click_cx, click_cy, button=btn)
-        else:
-            pyautogui.click(click_cx, click_cy, button=btn)
-        selected_search = (
-            btn == "left"
-            and not args.get("double")
-            and match["type"] in ("Edit", "ComboBox")
-            and not any(w in low_match_name for w in _COMPOSE_INPUT_EXCLUDE_WORDS)
-            and low_match_name != "message"
-            and (
-                any(k in low_match_name or k in target for k in _SEARCH_INPUT_HINTS)
-                or (is_wa and target in _SEARCH_BOX_EXPLICIT_TARGETS)
-            )
-        )
-        is_search_trigger = (
-            btn == "left"
-            and not args.get("double")
-            and match["type"] not in ("Edit", "ComboBox")
-            and ("search" in low_match_name or target == "search")
-            and target not in _CLEAR_SEARCH_TARGETS
-            and "cancel search" not in low_match_name
-            and "clear search" not in low_match_name
-        )
-        input_focused_ok = True
-        if btn == "left" and not args.get("double") and (
-            selected_search
-            or cleared_search_fallback
-            or (scope == "active" and match["type"] in ("Edit", "ComboBox"))
-        ):
-            input_focused_ok = _ensure_input_control_focused(
-                match["name"],
-                click_cx,
-                click_cy,
-                scope=scope,
-                retry_click=True,
-                settle_timeout=0.45,
-            )
-        if selected_search or cleared_search_fallback:
-            _LAST_SEARCH_CLICK_TS = time.monotonic()
-            _LAST_CLICKED_UI_TARGET = "search"
-            _LAST_SEARCH_TYPED = ""
-            _LAST_SEARCH_TYPED_TS = 0.0
-            if input_focused_ok:
-                _clear_focused_input_if_needed(match["name"])
-        elif target in _CLEAR_SEARCH_TARGETS or any(w in low_match_name for w in _COMPOSE_INPUT_EXCLUDE_WORDS) or (
-            low_match_name.startswith(("play ", "play\xa0")) or bool(recent_sp_query)
-        ):
-            _LAST_SEARCH_TYPED = ""
-            _LAST_SEARCH_TYPED_TS = 0.0
-        payload = {
-            "ok": True,
-            "clicked": match["name"],
-            "type": match["type"],
-            "xy": [click_cx, click_cy],
-            "scope": scope,
-        }
-        if slider_extra:
-            payload.update(slider_extra)
-        if auto_unmuted_name:
-            payload["auto_unmuted"] = auto_unmuted_name
-        if slider_center_warn:
-            payload["note"] = "Clicked 50% center of Volume slider; pass adjust='up'/'down' or percent=0..100 to set a desired volume level."
-        if via_ocr:
-            payload["via"] = "ocr"
-        elif via_video:
-            payload["via"] = "video_click"
-        elif via_back_fallback:
-            payload["via"] = "back_button_fallback"
-        if is_pause_req and btn == "left":
-            now_m = time.monotonic()
-            _LAST_MEDIA_TOGGLE_TS = now_m
-            _LAST_MEDIA_TOGGLE_INTENT = "pause"
-            _LAST_PAUSE_ACTION_TS = now_m
-            payload["media_paused"] = True
-            payload["note"] = "Paused playback — do NOT click the video center again in this turn or playback will resume."
-        elif is_play_req and btn == "left":
-            now_m = time.monotonic()
-            _LAST_MEDIA_TOGGLE_TS = now_m
-            _LAST_MEDIA_TOGGLE_INTENT = "play"
-            _LAST_PLAY_ACTION_TS = now_m
-            _LAST_PAUSE_ACTION_TS = 0.0
-            payload["media_resumed"] = True
-        if auto_dbl:
-            payload["auto_double_clicked"] = True
-        if cleared_search_fallback or selected_search:
-            payload["cleared_search"] = True
-            payload["selection_ready"] = True
-            payload["note"] = "Cleared and focused search box; call type_text directly."
-        elif target in _CLEAR_SEARCH_TARGETS:
-            payload["cleared_search"] = True
-            payload["note"] = "Cleared search; click the app's search input box before typing."
-        elif is_search_trigger:
-            payload["is_search_trigger"] = True
-            payload["note"] = f"Clicked '{match['name']}' ({match['type']}, not an Edit box yet). Inspect the opened search Edit box before calling type_text."
-        if exited_fs_for_close:
-            payload["exited_fullscreen_first"] = True
-        res_payload, res_img = _verify_after_action(
-            payload,
-            delay=0.26 if is_search_trigger else 0.18,
-            before_thumb=before_thumb,
-            before_patch=before_patch,
-            click_xy=(click_cx, click_cy),
-        )
-        if (selected_search or cleared_search_fallback) and scope == "active":
-            _ensure_input_control_focused(
-                match["name"],
-                click_cx,
-                click_cy,
-                scope=scope,
-                retry_click=False,
-                settle_timeout=0.15,
-            )
-        if is_search_trigger and scope == "active":
-            opened_edits = _find_search_edit(scope=scope, split_sidebar=is_wa or is_split_chat)
-            if not opened_edits:
-                time.sleep(0.18)
-                opened_edits = _find_search_edit(scope=scope, split_sidebar=is_wa or is_split_chat)
-            if opened_edits:
-                res_payload["opened_search_box"] = _format_ui_items(opened_edits, limit=2)
-                res_payload["note"] = (
-                    f"Opened search box '{opened_edits[0]['name']}' ({opened_edits[0]['type']}). "
-                    f"Call click_ui_element({{'name': '{opened_edits[0]['name']}'}}) BEFORE calling type_text."
-                )
-        if res_payload.get("type") in ("Edit", "ComboBox") and not is_search_trigger:
-            res_payload.pop("warning", None)
-        if is_fullscreen_req and scope == "active":
-            in_browser_fs = _is_browser_fullscreen(scope=scope)
-            if not in_browser_fs:
-                try:
-                    with auto.UIAutomationInitializerInThread():
-                        r_fs = _uia_root(scope)
-                        is_br_win = bool(r_fs and r_fs.Exists(0, 0) and _browser_document_root(r_fs) is not None)
-                except Exception:
-                    is_br_win = False
-                if not is_br_win:
-                    try:
-                        aw = pyautogui.getActiveWindow()
-                        sw_f2, sh_f2 = pyautogui.size()
-                        in_browser_fs = bool(aw and aw.width >= sw_f2 - 20 and aw.height >= sh_f2 - 20)
-                    except Exception:
-                        pass
-            if not in_browser_fs:
-                res_payload["fullscreen_verified"] = False
-                som_img = capture_screen_jpeg_b64(grid=True, som=True)
-                som_tags = get_som_tags_summary()
-                if som_img:
-                    res_img = som_img
-                if som_tags:
-                    res_payload["tags"] = som_tags
-                res_payload["note"] = (
-                    "Screen is still not fullscreen; click the bottom-right fullscreen icon via click_tag(tag_id) "
-                    "or double-click the video frame via click_screen(500, 500, double=True)."
-                )
-        elif res_payload.get("screen_changed") is False and scope == "active" and res_payload.get("type") not in ("Edit", "ComboBox"):
-            som_img = capture_screen_jpeg_b64(grid=True, som=True)
-            som_tags = get_som_tags_summary()
-            if som_img:
-                res_img = som_img
-            if som_tags:
-                res_payload["tags"] = som_tags
-            if len(multi_candidates) > 1:
-                others = [c for c in multi_candidates if not (c["cx"] == match["cx"] and c["cy"] == match["cy"])]
-                if others:
-                    res_payload["matches"] = _format_ui_items(others, limit=8)
-            if is_close_req:
-                res_payload["hint"] = (
-                    "The clicked element did not change the screen — inspect the numbered SoM tags and click ONLY the corner '✕' / 'Close' badge "
-                    "(pos 'top-left' or 'top-right') via click_tag(tag_id)."
-                )
-            else:
-                res_payload["hint"] = (
-                    "The clicked control did not visually change the screen (it may be covered by a modal or require another match). "
-                    "Inspect the numbered SoM `tags` (and `matches` if listed) to click the foreground control directly via click_tag(tag_id) or index."
-                )
-        if args.get("double") and match["type"] == "Hyperlink" and res_payload.get("screen_changed") is False:
-            res_payload["warning"] = (
-                "Double-clicked a text Hyperlink, which may not trigger playback — look for a Play Button or DataItem/ListItem row instead."
-            )
-        return res_payload, res_img
-
-    if name == "list_open_windows":
-        labeled: set[str] = set()
-        for w in pyautogui.getAllWindows():
-            try:
-                t = (w.title or "").strip()
-                if not t or not getattr(w, "visible", True):
-                    continue
-                if _fold_ascii(t) in ("jarvis", "jarviscaption"):
-                    continue
-                if not getattr(w, "isMinimized", False) and (getattr(w, "width", 0) <= 4 or getattr(w, "height", 0) <= 4):
-                    continue
-                cls_name, _ = _window_class_and_exe(int(getattr(w, "_hWnd", 0) or 0))
-            except Exception:
-                continue
-            if cls_name in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
-                continue
-            if cls_name in ("CabinetWClass", "ExploreWClass") and "file explorer" not in t.lower():
-                t = f"{t} (File Explorer)"
-            labeled.add(t)
-        return {"ok": True, "active_window": _active_window_title(), "open_windows": sorted(labeled)}, None
-
-    if name == "close_window":
-        needle = str(args.get("title") or "").strip().lower()
-        if not needle:
-            return {"ok": False, "error": "Window title is required."}, None
-        f_needle = _fold_ascii(" ".join(needle.split()))
-        pure_browser_targets = {
-            "chrome",
-            "google chrome",
-            "edge",
-            "msedge",
-            "microsoft edge",
-            "coc coc",
-            "cococ",
-            "cocos",
-            "coc coc browser",
-            "cocos browser",
-            "firefox",
-            "mozilla firefox",
-            "brave",
-            "brave browser",
-            "browser",
-        }
-        wants_whole_browser = f_needle in pure_browser_targets
-        tab_needle = f_needle
-        for sfx in (" - google chrome", " - coc coc", " - microsoft edge", " - brave", " - mozilla firefox"):
-            if tab_needle.endswith(sfx):
-                tab_needle = tab_needle[: -len(sfx)].strip()
-                break
-        matches = _matching_windows(needle)
-        if not matches:
-            if not wants_whole_browser and tab_needle:
-                bwin = _find_target_browser_window()
-                if bwin is not None:
-                    tabs = _get_browser_tabs(bwin)
-                    if _match_tab_entry(tabs, tab_needle):
-                        return _run_manage_tabs({"action": "close", "target": tab_needle})
-            return {"ok": False, "error": f"No open window matching '{needle}'."}, None
-        win = matches[0]
-        title = win.title
-        hwnd = int(getattr(win, "_hWnd", 0) or 0)
-        f_title = _fold_ascii(title)
-        browser_names = ("google chrome", "microsoft edge", "coc coc", "mozilla firefox", "brave")
-        is_browser_win = any(b in f_title for b in browser_names)
-        if is_browser_win and not wants_whole_browser:
-            before_thumb = _screen_thumb()
-            _activate_window(win)
-            time.sleep(0.06)
-            if not hwnd or ctypes.windll.user32.GetForegroundWindow() == hwnd:
-                pyautogui.hotkey("ctrl", "w")
-                return _verify_after_action({"ok": True, "closed_tab_in": title}, delay=0.14, before_thumb=before_thumb)
-            return _run_manage_tabs({"action": "close", "target": needle})
-        if _PREFERRED_BROWSER and _PREFERRED_BROWSER in f_title:
-            _PREFERRED_BROWSER = ""
-        before_thumb = _screen_thumb()
-
-        u32 = ctypes.windll.user32
-
-        def _is_win_open() -> bool:
-            if hwnd > 0:
-                return bool(u32.IsWindow(hwnd) and u32.IsWindowVisible(hwnd))
-            return any(w for w in pyautogui.getAllWindows() if w.title == title)
-
-        def _wait_closed(timeout: float = 0.45) -> bool:
-            dl = time.monotonic() + timeout
-            while time.monotonic() < dl:
-                if not _is_win_open():
-                    return True
-                time.sleep(0.08)
-            return not _is_win_open()
-
-        closed = False
-        # 1. Focus-free WM_CLOSE
-        try:
-            if hwnd > 0:
-                u32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
-            else:
-                win.close()
-        except Exception as e:
-            return {"ok": False, "error": f"Failed to close '{title}': {e}"}, None
-        closed = _wait_closed(0.45)
-
-        # 2. Focus-free WM_SYSCOMMAND(SC_CLOSE) — works on File Explorer & minimized/unfocused windows
-        if not closed and hwnd > 0:
-            try:
-                u32.PostMessageW(hwnd, 0x0112, 0xF060, 0)  # WM_SYSCOMMAND, SC_CLOSE
-                closed = _wait_closed(0.45)
-            except Exception:
-                pass
-
-        # 3. Focus-free UIA WindowPattern.Close() — works on modern WinUI3 / UWP / Explorer windows
-        if not closed and hwnd > 0:
-            try:
-                with auto.UIAutomationInitializerInThread():
-                    ctrl = auto.ControlFromHandle(hwnd)
-                    if ctrl and ctrl.Exists(0, 0):
-                        wp = ctrl.GetWindowPattern()
-                        if wp:
-                            wp.Close()
-                closed = _wait_closed(0.45)
-            except Exception:
-                pass
-
-        # 4. Graceful Windows Taskbar close (EndTask with fForce=False; no focus required)
-        if not closed and hwnd > 0:
-            try:
-                u32.EndTask(hwnd, False, False)
-                closed = _wait_closed(0.45)
-            except Exception:
-                pass
-
-        # 5. Last resort: activate and send Alt+F4 ONLY if target window actually gained foreground
-        if not closed:
-            _activate_window(win)
-            time.sleep(0.08)
-            if _is_win_open() and (not hwnd or u32.GetForegroundWindow() == hwnd) and not _is_desktop_or_shell_foreground():
-                pyautogui.hotkey("alt", "f4")
-                closed = _wait_closed(0.45)
-            else:
-                closed = not _is_win_open()
-
-        if not closed:
-            return _verify_after_action(
-                {"ok": False, "error": f"Window '{title}' did not close."},
-                delay=0.05,
-                before_thumb=before_thumb,
-            )
-        return _verify_after_action(
-            {
-                "ok": True,
-                "closed": title,
-                "note": f"Confirmed '{title}' closed cleanly (window no longer exists). Do not click its taskbar icon or press Alt+F4.",
-            },
-            delay=0.05,
-            before_thumb=None,
-        )
-
-    if name == "focus_window":
-        needle = str(args.get("title") or "").strip().lower()
-        if not needle:
-            return {"ok": False, "error": "Window title is required."}, None
-        matches = _matching_windows(needle)
-        if not matches:
-            browser_keywords = ("chrome", "edge", "msedge", "coc coc", "cococ", "cocos", "firefox", "brave", "browser")
-            if not any(bk in _fold_ascii(needle) for bk in browser_keywords):
-                for bwin in _all_browser_windows():
-                    tabs = _get_browser_tabs(bwin)
-                    hit = _match_tab_entry(tabs, needle)
-                    if hit:
-                        _activate_window(bwin)
-                        f_bwin = _fold_ascii(bwin.title)
-                        for _, canonical, _ in _BROWSER_SPECS:
-                            if canonical in f_bwin:
-                                _PREFERRED_BROWSER = canonical
-                                break
-                        return _run_manage_tabs({"action": "switch", "target": needle})
-            return {"ok": False, "error": f"No open window matching '{needle}'."}, None
-        win = matches[0]
-        before_thumb = _screen_thumb()
-        _activate_window(win)
-        f_title = _fold_ascii(win.title)
-        for _, canonical, _ in _BROWSER_SPECS:
-            if canonical in f_title:
-                _PREFERRED_BROWSER = canonical
-                break
-        return _verify_after_action({"ok": True, "requested": needle, "focused": win.title}, delay=0.25, before_thumb=before_thumb)
-
-    if name == "see_screen":
-        global _TASKBAR_UI_CACHE
-        b64 = capture_screen_jpeg_b64(grid=True, som=True)
-        som_tags = get_som_tags_summary()
-        # Reuse the active SoM scan instead of running a second full UIA descendant pass.
-        if som_tags:
-            ui_items = [
-                {"name": t["name"], "type": t["type"], "x": t["xy"][0], "y": t["xy"][1]}
-                for t in som_tags[:60]
-            ]
-        else:
-            try:
-                ui_items = _format_ui_items(_collect_ui_elements("active", max_items=60))
-            except Exception:
-                ui_items = []
-        try:
-            visible_text = _collect_screen_text(max_items=60)
-        except Exception:
-            visible_text = []
-        now_tb = time.monotonic()
-        if _TASKBAR_UI_CACHE is not None and (now_tb - _TASKBAR_UI_CACHE[0]) < 5.0:
-            taskbar_items = _TASKBAR_UI_CACHE[1]
-        else:
-            try:
-                taskbar_items = _format_ui_items(_collect_ui_elements("taskbar", max_items=30))
-                _TASKBAR_UI_CACHE = (now_tb, taskbar_items)
-            except Exception:
-                taskbar_items = []
-        open_wins = sorted({t.strip() for t in pyautogui.getAllTitles() if t and t.strip()})[:20]
-        res = {
-            "ok": True,
-            "active_window": _active_window_title(),
-            "open_windows": open_wins,
-            "visible_text": visible_text,
-            "visible_elements": ui_items,
-            "taskbar_elements": taskbar_items,
-            "message": "Screenshot sent with numbered [1][2] overlay tags. Prefer click_ui_element by name or click_tag(tag_id) over raw coordinates.",
-        }
-        if som_tags:
-            res["tags"] = som_tags
-        return res, b64
-
-    if name == "open_app":
-        import re as _re_oa
-        from urllib.parse import urlparse as _up_oa
-        raw_input = str(args.get("name") or "").strip()
-        if not raw_input:
-            return {"ok": False, "error": "App name or URL is required."}, None
-        raw = raw_input.lower()
-        # Safe URI sanitizer: normalize whatsapp:, refuse shell:/unknown URI schemes before Start Search.
-        if ":" in raw and not raw.startswith(("http://", "https://")) and not _re_oa.match(r"^[a-z]:[\\/]", raw):
-            if raw.startswith("whatsapp:"):
-                raw_input = "whatsapp"
-                raw = "whatsapp"
-            elif raw.startswith("spotify:"):
-                raw_input = "spotify"
-                raw = "spotify"
-            elif raw.startswith(("shell:", "explorer.exe shell:")):
-                return {
-                    "ok": False,
-                    "error": f"Do NOT pass '{raw_input}' to open_app. Use open_file or navigate inside File Explorer directly.",
-                }, None
-            else:
-                return {
-                    "ok": False,
-                    "error": f"Refused unsupported URI scheme '{raw_input}' in open_app. Open the app by name instead.",
-                }, None
-        req_browser = _browser_key_for_name(str(args.get("browser") or ""))
-        explicit_web = bool(req_browser) or _is_explicit_url_or_domain(raw_input)
-        before_thumb = _screen_thumb()
-        if raw == "spotify" and not explicit_web:
-            launched_res = _launch_spotify_desktop()
-            if launched_res is not None:
-                return launched_res
-        browser_key = _browser_key_for_name(raw_input)
-        if (not browser_key) and (not req_browser or req_browser == "google chrome") and cdp.is_connected(timeout=0.15):
-            cdp_url = _resolve_url(raw_input)
-            if cdp_url:
-                res_cdp = cdp.navigate(cdp_url)
-                res_cdp["via"] = "cdp"
-                res_cdp["opened"] = cdp_url
-                return res_cdp, None
-        if browser_key:
-            _PREFERRED_BROWSER = browser_key
-            existing = _find_app_window(browser_key, exclude_browsers=False)
-            if existing:
-                _activate_window(existing)
-                return _verify_after_action({"ok": True, "focused": existing.title, "opened": browser_key, "ui_ready": True}, delay=0.14, before_thumb=before_thumb)
-            exe = _find_browser_exe(browser_key)
-            if exe:
-                subprocess.Popen([exe])
-                deadline = time.monotonic() + 2.2
-                while time.monotonic() < deadline:
-                    win = _find_app_window(browser_key, exclude_browsers=False)
-                    if win:
-                        _activate_window(win)
-                        _wait_for_active_ui_ready(timeout=2.2)
-                        return _verify_after_action({"ok": True, "opened": browser_key, "window": win.title, "ui_ready": True}, delay=0.14, before_thumb=before_thumb)
-                    time.sleep(0.10)
-                return _verify_after_action({"ok": True, "opened": browser_key, "exe": exe, "ui_ready": False, "still_opening": True}, delay=0.20, before_thumb=before_thumb)
-        if not explicit_web:
-            if raw in ("file explorer", "explorer", "files"):
-                existing_ex = _find_app_window("file explorer", exclude_browsers=True)
-                if existing_ex:
-                    _activate_window(existing_ex)
-                    return _verify_after_action({"ok": True, "focused": existing_ex.title, "opened": raw_input, "source": "desktop_app", "ui_ready": True}, delay=0.14, before_thumb=before_thumb)
-            if raw in ALLOWED_APPS:
-                existing_al = _find_app_window(raw, exclude_browsers=True)
-                if existing_al:
-                    _activate_window(existing_al)
-                    return _verify_after_action({"ok": True, "focused": existing_al.title, "opened": raw, "source": "desktop_app", "ui_ready": True}, delay=0.14, before_thumb=before_thumb)
-                subprocess.Popen(ALLOWED_APPS[raw])
-                _wait_for_active_ui_ready(timeout=2.2)
-                return _verify_after_action({"ok": True, "opened": raw, "source": "desktop_app", "ui_ready": True}, delay=0.28, before_thumb=before_thumb)
-            desktop_win = _find_desktop_app_window(raw_input)
-            if desktop_win:
-                _activate_window(desktop_win)
-                return _verify_after_action({"ok": True, "focused": desktop_win.title, "opened": raw_input, "source": "desktop_app", "ui_ready": True}, delay=0.16, before_thumb=before_thumb)
-            exact_native = _find_start_app(raw_input, strict_exact=True, native_only=True)
-            if exact_native:
-                try:
-                    return _launch_start_app(*exact_native)
-                except Exception:
-                    pass
-        url = _resolve_url(raw_input)
-        if url:
-            if req_browser:
-                _PREFERRED_BROWSER = req_browser
-            parsed_u = _up_oa(url)
-            is_root_url = (parsed_u.path or "/") in ("", "/") and not parsed_u.query and not parsed_u.fragment
-            if is_root_url:
-                host_parts = [
-                    p for p in (parsed_u.hostname or "").lower().split(".")
-                    if p and p not in ("www", "web", "in", "com", "org", "net", "co", "app", "io", "open", "mail", "m") and len(p) >= 3
-                ]
-                tab_needles = list(dict.fromkeys([raw] + host_parts))
-
-                def _tab_matches(tab_t: str) -> bool:
-                    ft = _fold_ascii(tab_t)
-                    if not ft or any(se in ft for se in (" - google search", " - bing", " - duckduckgo", " - yahoo search")):
-                        return False
-                    for tok in tab_needles:
-                        if tok == "google":
-                            if ft == "google" or (ft.startswith("google ") and "google accounts" not in ft):
-                                return True
-                        elif tok and _re_oa.search(rf"\b{_re_oa.escape(tok)}\b", ft):
-                            return True
-                    return False
-
-                for bwin in _all_browser_windows():
-                    if getattr(bwin, "isMinimized", False):
-                        continue
-                    if req_browser and req_browser not in _fold_ascii(bwin.title):
-                        continue
-                    try:
-                        tabs = _get_browser_tabs(bwin)
-                    except Exception:
-                        tabs = []
-                    hit_tab = next((t for t in tabs if _tab_matches(str(t.get("title") or ""))), None)
-                    if hit_tab:
-                        _activate_window(bwin)
-                        if not hit_tab.get("active"):
-                            time.sleep(0.03)
-                            pyautogui.click(hit_tab["cx"], hit_tab["cy"])
-                        _wait_for_active_ui_ready(timeout=1.2)
-                        return _verify_after_action(
-                            {"ok": True, "switched_to": hit_tab["title"], "focused": bwin.title, "opened": url, "source": "browser_tab", "ui_ready": True},
-                            delay=0.14,
-                            before_thumb=before_thumb,
-                        )
-            target_browser = req_browser or _active_or_preferred_browser()
-            if target_browser:
-                browser_exe = _find_browser_exe(target_browser)
-                if browser_exe:
-                    subprocess.Popen([browser_exe, url])
-                    win = _find_app_window(target_browser, exclude_browsers=False)
-                    if win:
-                        _activate_window(win)
-                    _wait_for_active_ui_ready(timeout=1.8)
-                    return _verify_after_action({"ok": True, "opened": url, "browser": target_browser, "source": "browser", "ui_ready": True}, delay=0.35, before_thumb=before_thumb)
-            webbrowser.open(url)
-            _wait_for_active_ui_ready(timeout=1.8)
-            return _verify_after_action({"ok": True, "opened": url, "source": "browser", "ui_ready": True}, delay=0.35, before_thumb=before_thumb)
-        existing = _find_app_window(raw, exclude_browsers=True)
-        if existing:
-            _activate_window(existing)
-            return _verify_after_action({"ok": True, "focused": existing.title, "opened": raw_input, "source": "desktop_app", "ui_ready": True}, delay=0.14, before_thumb=before_thumb)
-        start_match = _find_start_app(raw_input)
-        if start_match:
-            try:
-                return _launch_start_app(*start_match)
-            except Exception:
-                pass
-        return _open_via_windows_search(raw_input)
-
-    if name == "click_tag":
-        if args.get("tag_id") is None:
-            return {"ok": False, "error": "tag_id is required."}, None
-        try:
-            tid = int(float(args["tag_id"]))
-        except (TypeError, ValueError):
-            return {"ok": False, "error": f"Invalid tag_id: {args.get('tag_id')}"}, None
-        cur_win = _active_window_title()
-        now_t = time.monotonic()
-        with _SOM_LOCK:
-            entry = _SOM_STATE["tags"].get(tid)
-            tags_ts = _SOM_STATE["ts"]
-            tags_win = _SOM_STATE["win"]
-        if not entry or (now_t - tags_ts) > 25.0 or (tags_win and cur_win and tags_win != cur_win):
-            _invalidate_som_tags()
-            fresh_img = capture_screen_jpeg_b64(grid=True, som=True)
-            fresh_tags = get_som_tags_summary()
-            res = {
-                "ok": False,
-                "stale_tags": True,
-                "error": f"Tag #{tid} is stale or not present on the current screen. Inspect the refreshed screenshot badges before calling click_tag.",
-            }
-            if fresh_tags:
-                res["tags"] = fresh_tags
-            return res, fresh_img
-        _invalidate_som_tags()
-        raw_btn = str(args.get("button", "left")).lower()
-        return _perform_xy_click(
-            entry["cx"],
-            entry["cy"],
-            button=raw_btn,
-            double=bool(args.get("double")),
-            extra={"clicked_tag": tid, "label": entry["name"], "type": entry["type"]},
-        )
-
-    if name == "click_screen":
-        if args.get("x") is None or args.get("y") is None:
-            return {"ok": False, "error": "Both x and y coordinates (0..1000) are required."}, None
-        px, py, _, _ = _resolve_screen_xy(float(args["x"]), float(args["y"]))
-        raw_btn = str(args.get("button", "left")).lower()
-        return _perform_xy_click(px, py, button=raw_btn, double=bool(args.get("double")))
-
-    if name == "type_text":
-        before = _active_window_title()
-        before_thumb = _screen_thumb()
-        text = str(args.get("text") or "")
-        requested_submit = bool(args.get("press_enter"))
-        whatsapp_search_box = "whatsapp" in before.lower() and "search" in _LAST_CLICKED_UI_TARGET
-        from_search = (time.monotonic() - _LAST_SEARCH_CLICK_TS) < 10.0 or ("spotify" in before.lower() and bool(text))
-        if text.strip() and (from_search or requested_submit or _LAST_CLICKED_UI_TARGET == "search") and not _uia_is_hwnd_slow(_uia_fg_hwnd()):
-            unfocused_reason = ""
-            avail_search_edits: list[dict] = []
-            recovered_focus = False
-            try:
-                with auto.UIAutomationInitializerInThread():
-                    root_tt = _uia_root("active")
-                    doc_tt = _browser_document_root(root_tt) if (root_tt and root_tt.Exists(0, 0)) else None
-                    if doc_tt is not None:
-                        foc_ok, _, foc_type = _focused_input_info(low_target=_LAST_CLICKED_UI_TARGET)
-                        if not foc_ok:
-                            avail_search_edits = _find_search_edit(scope="active")
-                            if avail_search_edits and _LAST_CLICKED_UI_TARGET == "search":
-                                if _ensure_input_control_focused(
-                                    avail_search_edits[0]["name"],
-                                    avail_search_edits[0]["cx"],
-                                    avail_search_edits[0]["cy"],
-                                    scope="active",
-                                    retry_click=True,
-                                    settle_timeout=0.45,
-                                ):
-                                    recovered_focus = True
-                            if not recovered_focus:
-                                if avail_search_edits:
-                                    unfocused_reason = "No search Edit box is focused yet in the browser."
-                                else:
-                                    lbl = foc_type.replace("Control", "") or "page"
-                                    unfocused_reason = f"Keyboard focus is on a {lbl}, not a text input box."
-            except Exception:
-                pass
-            if recovered_focus:
-                _clear_focused_input_if_needed(_LAST_CLICKED_UI_TARGET)
-            if unfocused_reason:
-                if not avail_search_edits:
-                    avail_search_edits = _find_search_edit(scope="active")
-                err_tt = {
-                    "ok": False,
-                    "input_not_focused": True,
-                    "error": (
-                        f"{unfocused_reason} Refused to type so Spacebar does not scroll the page. "
-                        "Click the actual Edit search box first before calling type_text."
-                    ),
-                }
-                if avail_search_edits:
-                    err_tt["opened_search_box"] = _format_ui_items(avail_search_edits, limit=2)
-                    err_tt["error"] = (
-                        f"{unfocused_reason} Click '{avail_search_edits[0]['name']}' (Edit) via click_ui_element first before calling type_text."
-                    )
-                som_img = capture_screen_jpeg_b64(grid=True, som=True)
-                som_tags = get_som_tags_summary()
-                if som_tags:
-                    err_tt["tags"] = som_tags
-                return err_tt, som_img
-        if text:
-            step_delay = min(0.014, 3.5 / max(1, len(text)))
-            _type_unicode_text(text, interval=step_delay)
-        suppressed_enter = False
-        if requested_submit and whatsapp_search_box:
-            submitted = False
-            suppressed_enter = True
-        else:
-            submitted = requested_submit
-        if submitted:
-            pyautogui.press("enter")
-        if (from_search or whatsapp_search_box) and text.strip():
-            _LAST_SEARCH_TYPED = text.strip().lower()
-            _LAST_SEARCH_TYPED_TS = time.monotonic()
-        _LAST_SEARCH_CLICK_TS = 0.0
-        _LAST_CLICKED_UI_TARGET = ""
-        if submitted and text and from_search:
-            post_thumb = _screen_thumb()
-            t_start = time.monotonic()
-            time.sleep(0.38)
-            if post_thumb is not None:
-                while (time.monotonic() - t_start) < 1.15:
-                    cur = _screen_thumb()
-                    if cur is not None and float(np.abs(cur - post_thumb).mean()) >= 1.3:
-                        time.sleep(0.22)
-                        break
-                    time.sleep(0.15)
-            res_payload, res_img = _verify_after_action(
-                {
-                    "ok": True,
-                    "typed_into": before,
-                    "typed_len": len(text),
-                    "submitted": True,
-                    "search_submitted": True,
-                    "next_step": (
-                        "Search submitted and results loaded. Do NOT click the search bar, 'Search', or re-type this query again. "
-                        "On Spotify/music apps, ALWAYS click 'Play <song title>' (include the song name; NEVER call bare 'Play' which resumes the bottom player bar!). "
-                        "If the user asked to open, go to, play, or select an item, click/play the matching result now; "
-                        "if the user ONLY asked to search/find, stop here with these results shown."
-                    ),
-                },
-                delay=0.05,
-                before_thumb=before_thumb,
-                force_wait=True,
-                som=True,
-            )
-        else:
-            payload = {"ok": True, "typed_into": before, "typed_len": len(text), "submitted": submitted}
-            if (from_search or whatsapp_search_box) and text:
-                payload["search_submitted"] = True
-                prefix = (
-                    "Typed into WhatsApp search without pressing Enter so it will not send as a message. "
-                    if suppressed_enter
-                    else ""
-                )
-                payload["note"] = (
-                    f"{prefix}Search/filter results are updated — do NOT click the search bar, 'Search', or 'End icon button' again. "
-                    "If the user asked to open, go to, message, or select an item/chat, IMMEDIATELY click the matching result row in this same turn to open it; "
-                    "if the user ONLY asked to search/find, stop here without opening any result."
-                )
-            res_payload, res_img = _verify_after_action(
-                payload,
-                delay=0.35 if submitted else (0.45 if (from_search or whatsapp_search_box) else 0.18),
-                before_thumb=before_thumb,
-                force_wait=submitted or from_search or whatsapp_search_box,
-            )
-        if res_payload.get("screen_changed") is False and text.strip() and (submitted or from_search):
-            confirmed_in_input = False
-            needle_low = text.strip().lower()
-            try:
-                with auto.UIAutomationInitializerInThread():
-                    foc_chk = auto.GetFocusedControl()
-                    if foc_chk and getattr(foc_chk, "ControlTypeName", "") in _FOCUSED_INPUT_TYPES and getattr(foc_chk, "HasKeyboardFocus", None) is not False:
-                        vp_chk = foc_chk.GetValuePattern()
-                        val_chk = vp_chk.Value if vp_chk is not None else None
-                        if isinstance(val_chk, str) and needle_low in val_chk.lower():
-                            confirmed_in_input = True
-                    if not confirmed_in_input:
-                        root_chk = _uia_root("active")
-                        if root_chk and root_chk.Exists(0, 0):
-                            doc_chk = _browser_document_root(root_chk)
-                            sr_chk = doc_chk if doc_chk is not None else root_chk
-                            raw_chk = getattr(sr_chk, "Element", None)
-                            if raw_chk is not None:
-                                import uiautomation.uiautomation as _uc
-                                uia_chk = _uc._AutomationClient.instance().IUIAutomation
-                                cond_chk = uia_chk.CreateOrConditionFromArray([
-                                    uia_chk.CreatePropertyCondition(_uc.PropertyId.ControlTypeProperty, _uc.ControlType.EditControl),
-                                    uia_chk.CreatePropertyCondition(_uc.PropertyId.ControlTypeProperty, _uc.ControlType.ComboBoxControl),
-                                ])
-                                cr_chk = uia_chk.CreateCacheRequest()
-                                cr_chk.AddProperty(_uc.PropertyId.IsOffscreenProperty)
-                                arr_chk = raw_chk.FindAllBuildCache(4, cond_chk, cr_chk)
-                                for i_chk in range(arr_chk.Length if arr_chk else 0):
-                                    el_chk = arr_chk.GetElement(i_chk)
-                                    if el_chk.CachedIsOffscreen:
-                                        continue
-                                    try:
-                                        ctrl_chk = auto.Control.CreateControlFromElement(el_chk)
-                                        vp_c = ctrl_chk.GetValuePattern()
-                                        v_c = vp_c.Value if vp_c is not None else None
-                                        if isinstance(v_c, str) and needle_low in v_c.lower():
-                                            confirmed_in_input = True
-                                            break
-                                    except Exception:
-                                        continue
-            except Exception:
-                pass
-            if confirmed_in_input:
-                res_payload.pop("warning", None)
-                if submitted and from_search:
-                    res_payload["search_submitted"] = True
-                    if not res_payload.get("tags"):
-                        time.sleep(0.25)
-                        som_img = capture_screen_jpeg_b64(grid=True, som=True)
-                        som_tags = get_som_tags_summary()
-                        if som_img:
-                            res_img = som_img
-                        if som_tags:
-                            res_payload["tags"] = som_tags
-            else:
-                res_payload["ok"] = False
-                res_payload["input_not_focused"] = True
-                res_payload.pop("search_submitted", None)
-                res_payload.pop("next_step", None)
-                res_payload.pop("note", None)
-                res_payload.pop("warning", None)
-                res_payload["error"] = (
-                    "Typed text did not appear on screen (screen_changed=False — no input/search box was focused). "
-                    "Do NOT claim you typed or searched! Inspect the numbered SoM tags or available_elements and click the actual Edit search box before calling type_text."
-                )
-                som_img = capture_screen_jpeg_b64(grid=True, som=True)
-                som_tags = get_som_tags_summary()
-                if som_img:
-                    res_img = som_img
-                if som_tags:
-                    res_payload["tags"] = som_tags
-        return res_payload, res_img
-
-    if name == "press_hotkey":
-        keys = [KEY_ALIASES.get(str(k).lower().strip(), str(k).lower().strip()) for k in (args.get("keys") or []) if str(k).strip()]
-        if not keys:
-            return {"ok": False, "error": "No keys provided."}, None
-        requested_repeat = max(1, int(float(args.get("repeat") or 1)))
-        repeat = min(60, requested_repeat)
-        win_low = _active_window_title().lower()
-        t_keys = tuple(keys)
-        if sorted(t_keys) == ["alt", "f4"] and _is_desktop_or_shell_foreground():
-            return {
-                "ok": False,
-                "blocked_desktop_alt_f4": True,
-                "error": (
-                    "Blocked Alt+F4 because no application window is focused "
-                    "(pressing Alt+F4 on the desktop opens the Windows Shut Down dialog). "
-                    "Use close_window(title) or manage_tabs instead."
-                ),
-            }, None
-        if t_keys == ("k",) and repeat == 1 and "youtube" not in win_low and any(v in win_low for v in _VIDEO_SITE_HINTS):
-            v_hits = _find_video_click_target()
-            if v_hits:
-                return _perform_xy_click(
-                    v_hits[0]["cx"],
-                    v_hits[0]["cy"],
-                    extra={"via": "video_click_fallback", "requested_hotkey": keys},
-                )
-        nav_hotkeys = {
-            ("ctrl", "shift", "t"),
-            ("ctrl", "w"),
-            ("ctrl", "t"),
-            ("ctrl", "l"),
-            ("ctrl", "tab"),
-            ("ctrl", "shift", "tab"),
-            ("alt", "left"),
-            ("alt", "right"),
-            ("escape",),
-        }
-        media_toggle_hotkeys = {("k",), ("space",), ("playpause",)}
-        if t_keys in media_toggle_hotkeys and repeat == 1:
-            on_video_site = any(v in win_low for v in _VIDEO_SITE_HINTS)
-            if _LAST_MEDIA_INTENT == "pause":
-                if (t_keys == ("playpause",) or on_video_site) and not ("youtube" in win_low and t_keys == ("k",)):
-                    p_btn, r_btn = _inspect_player_play_pause(scope="active", allow_hover=on_video_site)
-                    if p_btn is not None:
-                        return _perform_xy_click(
-                            p_btn["cx"],
-                            p_btn["cy"],
-                            extra={"via": "pause_button_preferred", "clicked": p_btn["name"], "requested_hotkey": keys},
-                        )
-                    if r_btn is not None:
-                        return {
-                            "ok": True,
-                            "already_paused": True,
-                            "note": "Video is already paused (Play button is visible); skipped toggling so playback won't resume.",
-                        }, capture_screen_jpeg_b64(grid=True)
-                if t_keys == ("playpause",) and _LAST_MEDIA_TOGGLE_INTENT == "pause" and (time.monotonic() - _LAST_MEDIA_TOGGLE_TS) < 4.5:
-                    return {
-                        "ok": True,
-                        "already_paused": True,
-                        "note": "Pause/playpause was already sent moments ago; skipped repeating toggle so playback does not resume.",
-                    }, capture_screen_jpeg_b64(grid=True)
-            elif _LAST_MEDIA_INTENT == "play":
-                if (t_keys == ("playpause",) or on_video_site) and not ("youtube" in win_low and t_keys == ("k",)):
-                    p_btn, r_btn = _inspect_player_play_pause(scope="active", allow_hover=on_video_site)
-                    if r_btn is not None:
-                        return _perform_xy_click(
-                            r_btn["cx"],
-                            r_btn["cy"],
-                            extra={"via": "play_button_preferred", "clicked": r_btn["name"], "requested_hotkey": keys},
-                        )
-                    if p_btn is not None:
-                        return {
-                            "ok": True,
-                            "already_playing": True,
-                            "note": "Video is already playing (Pause button is visible); skipped toggling so it stays playing.",
-                        }, capture_screen_jpeg_b64(grid=True)
-                if t_keys == ("playpause",) and _LAST_MEDIA_TOGGLE_INTENT == "play" and (time.monotonic() - _LAST_MEDIA_TOGGLE_TS) < 4.5:
-                    return {
-                        "ok": True,
-                        "already_playing": True,
-                        "note": "Play/playpause was already sent moments ago; skipped repeating toggle.",
-                    }, capture_screen_jpeg_b64(grid=True)
-            _LAST_MEDIA_TOGGLE_TS = time.monotonic()
-            _LAST_MEDIA_TOGGLE_INTENT = _LAST_MEDIA_INTENT
-        fullscreen_hotkeys = {("f",), ("f11",)}
-        needs_verify = t_keys in nav_hotkeys or (t_keys in (media_toggle_hotkeys | fullscreen_hotkeys) and repeat == 1)
-        before_thumb = _screen_thumb() if needs_verify else None
-        if len(keys) == 1:
-            pyautogui.press(keys[0], presses=repeat, interval=0.01)
-        else:
-            for _ in range(repeat):
-                pyautogui.hotkey(*keys)
-        if needs_verify:
-            res_p, res_img = _verify_after_action(
-                {"ok": True, "keys": keys, "repeat": repeat, "active_window": _active_window_title()},
-                delay=0.22 if t_keys in fullscreen_hotkeys else 0.14,
-                before_thumb=before_thumb,
-            )
-            if t_keys == ("escape",):
-                in_video = any(v in win_low for v in _VIDEO_SITE_HINTS)
-                if res_p.get("screen_changed") is False or in_video:
-                    som_img = capture_screen_jpeg_b64(grid=True, som=True)
-                    som_tags = get_som_tags_summary()
-                    if som_img:
-                        res_img = som_img
-                    if som_tags:
-                        res_p["tags"] = som_tags
-                    res_p["note"] = (
-                        "Verify in the updated screenshot whether the overlay, modal, popup, or player actually closed "
-                        "(playing videos keep screen_changed=True even if Escape did nothing). "
-                        "If it is STILL open, click its top-left/top-right corner '✕' badge (NOT 'bottom-*' player controls) "
-                        "via click_tag(tag_id) from tags — do NOT repeat Escape or claim it closed."
-                    )
-            elif t_keys in fullscreen_hotkeys and repeat == 1:
-                if res_p.get("screen_changed") is False:
-                    v_area = _find_video_click_target()
-                    if v_area and t_keys == ("f",):
-                        pyautogui.moveTo(v_area[0]["cx"], v_area[0]["cy"], duration=0.04)
-                        time.sleep(0.16)
-                    som_img = capture_screen_jpeg_b64(grid=True, som=True)
-                    som_tags = get_som_tags_summary()
-                    if som_img:
-                        res_img = som_img
-                    if som_tags:
-                        res_p["tags"] = som_tags
-                res_p["note"] = (
-                    "Inspect the updated screenshot to verify whether the video now fills the entire screen. "
-                    "If browser/player bars are still visible, click_ui_element({'name': 'Fullscreen'}) or click the bottom-right fullscreen [ ] badge via click_tag(tag_id) "
-                    "(or double-click the video frame via click_screen(x, y, double=True)) instead of repeating 'f'."
-                )
-            elif t_keys in media_toggle_hotkeys and repeat == 1 and res_p.get("screen_changed") is False and any(v in win_low for v in _VIDEO_SITE_HINTS):
-                v_hits = _find_video_click_target()
-                if v_hits:
-                    return _perform_xy_click(
-                        v_hits[0]["cx"],
-                        v_hits[0]["cy"],
-                        extra={"via": "video_click_fallback", "requested_hotkey": keys},
-                    )
-            if requested_repeat > repeat:
-                res_p["requested_repeat"] = requested_repeat
-                res_p["clamped"] = True
-                res_p["note"] = (
-                    f"Clamped repeat from {requested_repeat} to {repeat} per call so the UI does not lock up; "
-                    "call again or click/drag the timeline slider to jump further."
-                )
-            return res_p, res_img
-        res_hk = {"ok": True, "keys": keys, "repeat": repeat, "active_window": _active_window_title()}
-        if requested_repeat > repeat:
-            res_hk["requested_repeat"] = requested_repeat
-            res_hk["clamped"] = True
-            res_hk["note"] = (
-                f"Clamped repeat from {requested_repeat} to {repeat} per call so the UI does not lock up; "
-                "call again or click/drag the timeline slider to jump further."
-            )
-        return res_hk, None
-
-    if name == "hover_screen":
-        tx, ty, _, _ = _resolve_screen_xy(float(args["x"]), float(args["y"]))
-        before_thumb = _screen_thumb()
-        pyautogui.moveTo(tx, ty, duration=0.08)
-        return _verify_after_action({"ok": True, "hovered": [tx, ty]}, delay=0.4, before_thumb=before_thumb)
-
-    if name == "scroll_screen":
-        raw_amount = args.get("amount")
-        amount = max(-600, min(600, int(float(raw_amount)) if raw_amount is not None else -120))
-        direction = str(args.get("direction") or "vertical").strip().lower()
-        jump_key = "end" if direction in ("bottom", "end") else ("home" if direction in ("top", "home", "start") else None)
-        horiz = (not jump_key) and (direction.startswith("h") or direction in ("left", "right", "sideways"))
-        if not jump_key:
-            if horiz:
-                if direction == "left" and amount > 0:
-                    amount = -amount
-                elif direction == "right" and amount < 0:
-                    amount = -amount
-            else:
-                if direction == "down" and amount > 0:
-                    amount = -amount
-                elif direction == "up" and amount < 0:
-                    amount = -amount
-                elif direction == "vertical" and (time.monotonic() - _LAST_SCROLL_INTENT_TS) < 12.0:
-                    if _LAST_SCROLL_INTENT == "down" and amount > 0:
-                        print(f"[SCROLL] Auto-corrected +{amount} to DOWN (-{amount}) from user intent.")
-                        amount = -amount
-                    elif _LAST_SCROLL_INTENT == "up" and amount < 0:
-                        print(f"[SCROLL] Auto-corrected {amount} to UP (+{-amount}) from user intent.")
-                        amount = -amount
-        if args.get("x") is not None and args.get("y") is not None:
-            tx, ty, _, _ = _resolve_screen_xy(float(args["x"]), float(args["y"]))
-            pyautogui.moveTo(tx, ty, duration=0.03)
-        else:
-            sw, sh = pyautogui.size()
-            mx, my = pyautogui.position()
-            win = pyautogui.getActiveWindow()
-            if win and win.width > 40 and win.height > 40:
-                left, top, right, bottom = win.left, win.top, win.left + win.width, min(sh - 60, win.top + win.height)
-                if not (left <= mx <= right and top <= my <= bottom):
-                    tx = max(1, min(sw - 2, (left + right) // 2))
-                    ty = max(1, min(sh - 60, (top + bottom) // 2))
-                    pyautogui.moveTo(tx, ty, duration=0.03)
-            elif my >= sh - 60:
-                pyautogui.moveTo(sw // 2, sh // 2, duration=0.03)
-        before_thumb = _screen_thumb()
-        if jump_key:
-            pyautogui.press(jump_key)
-            scrolled_dir = "bottom" if jump_key == "end" else "top"
-        elif horiz:
-            if hasattr(pyautogui, "hscroll"):
-                pyautogui.hscroll(amount)
-            else:
-                pyautogui.keyDown("shift")
-                try:
-                    pyautogui.scroll(amount)
-                finally:
-                    pyautogui.keyUp("shift")
-            scrolled_dir = "right" if amount > 0 else "left"
-        else:
-            pyautogui.scroll(amount)
-            scrolled_dir = "up" if amount > 0 else "down"
-        res_scr, img_scr = _verify_after_action(
-            {
-                "ok": True,
-                "scrolled": 0 if jump_key else amount,
-                "direction": "horizontal" if horiz else "vertical",
-                "scrolled_direction": scrolled_dir,
-            },
-            delay=0.14,
-            before_thumb=before_thumb,
-        )
-        if res_scr.get("screen_changed") is False:
-            res_scr["note"] = (
-                "The screen did not scroll (either already at the scroll limit or (x, y) is not over the scrollable panel). "
-                "Inspect the screenshot before scrolling again and do NOT invert scroll direction unnecessarily."
-            )
-        return res_scr, img_scr
-
-    return {"ok": False, "error": f"Unknown tool: {name}"}, None
+    return _tools_mod._dispatch_tool(sys.modules[__name__], name, args)
 
 
 _LIVE_FPS = 0.5
@@ -11675,8 +7264,12 @@ def _guard_turn_tool_call(
     turn_media_state: set[str] | None = None,
     turn_closed_tabs: set[str] | None = None,
     batch_ui_mutated: bool = False,
+    turn_ui_cache: dict | None = None,
 ) -> dict | None:
     """Return a short-circuit result dict if a tool call is redundant/looping, else None."""
+    ui_cached = _tools_mod.check_turn_ui_cache(str(name), args, turn_ui_cache, _active_window_title()) if turn_ui_cache is not None else None
+    if ui_cached is not None:
+        return ui_cached
     sig = (str(name), json.dumps(args or {}, sort_keys=True, ensure_ascii=False))
     if name == "click_tag" and batch_ui_mutated:
         return {
@@ -11699,6 +7292,12 @@ def _guard_turn_tool_call(
     count = seen_batch.get(sig, 0) + 1
     seen_batch[sig] = count
     if count > 1:
+        if name == "delete_chat_message":
+            return {
+                "ok": False,
+                "deduplicated": True,
+                "error": "Do not repeat delete_chat_message in one batch; pass count=N in a single delete_chat_message call to delete multiple messages.",
+            }
         return {"ok": True, "deduplicated": True}
     if name == "click_screen" and batch_click_ui_ok:
         return {
@@ -11872,7 +7471,9 @@ def _build_live_tools(raw_tools: list[dict]) -> list[dict]:
 
 
 async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, on_reply=None, mic_muted=lambda: False):
-    global _ACTIVE_PLAYER, _LIVE_KEY_CURSOR
+    global _ACTIVE_PLAYER, _LIVE_KEY_CURSOR, _LIVE_CONNECTED, _LIVE_OFFLINE
+    _LIVE_CONNECTED = False
+    _LIVE_OFFLINE = False
     APP_EXIT.clear()
     reset_network_status()
     rt_prefs = state_store.STATE.get_runtime_prefs() if state_store.STATE.is_enabled() else {}
@@ -11885,10 +7486,17 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
         if custom_instr
         else SYSTEM_INSTRUCTION
     )
-    threading.Thread(target=_get_start_apps, daemon=True).start()
     keys = load_gemini_keys()
     print(f"[KEYS] Loaded {len(keys)} Gemini/Google API key(s) for rotation.", flush=True)
-    print(f"[MODELS] live={model} | planner={' -> '.join(_get_planner_models())} | fast={' -> '.join(_get_fast_models())}", flush=True)
+    dec_lbl = " -> ".join(decisions.get_decision_models()) if decisions.is_enabled() else "off"
+    can_lbl = " -> ".join(_get_canvas_models()) or "none"
+    try:
+        import jarvis_groq
+        _gk = len(jarvis_groq.load_groq_keys())
+        groq_lbl = f"{jarvis_groq.resolve_provider()}:{_gk}k({jarvis_groq.resolve_groq_models(vision=False)[0]})" if _gk else "off"
+    except Exception:
+        groq_lbl = "off"
+    print(f"[MODELS] live={model} | decision={dec_lbl} | canvas={can_lbl} | planner={' -> '.join(_get_planner_models())} | fast={' -> '.join(_get_fast_models())} | groq={groq_lbl}", flush=True)
     ws_base = (
         "wss://generativelanguage.googleapis.com/ws/"
         "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -11921,9 +7529,6 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
         callback=mic_callback,
     )
     mic_stream.start()
-
-    if not _OCR_READY:
-        threading.Thread(target=_ensure_ocr_worker, daemon=True).start()
     mode_label = f"live-screen @ {get_live_fps():g} FPS" if live_screen else "on-demand screenshots"
     print(f"Starting Desktop Jarvis ({model}, voice={active_voice}, speed={get_spoken_speed():g}x, vision={mode_label})...")
     print("Headphones recommended! Slam mouse to top-left corner = failsafe. Ctrl+C to quit.\n")
@@ -11990,6 +7595,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 gws = None
                 auth_failures = 0
                 last_auth_err = ""
+                saw_net_err = False
                 for idx, api_key in enumerate(ordered_keys):
                     orig_num = ((key_start_idx + idx) % len(keys)) + 1
                     ws_url = f"{ws_base}?key={api_key}"
@@ -12025,6 +7631,10 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                         ):
                             auth_failures += 1
                             last_auth_err = str(exc)
+                        if _is_network_down_err(exc_low):
+                            saw_net_err = True
+                            print(f"[OFFLINE] Network unavailable ({exc}).", flush=True)
+                            break
                         if idx + 1 < len(ordered_keys):
                             print(f"[AUTH] Live key #{orig_num}/{len(keys)} unavailable ({exc}); trying next key...", flush=True)
                         else:
@@ -12037,51 +7647,25 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                         raise jarvis_config.ApiKeyAuthError(
                             f"Gemini rejected your API key(s): {last_auth_err or 'Authentication failed'}"
                         )
+                    if not await asyncio.to_thread(_offline_net_reachable):
+                        if _DEFERRED_BOOT_ENABLED:
+                            _start_deferred_services_once(on_reply=on_reply, delay_s=0.05)
+                        await _run_offline_session_async(mic_queue, mic_muted=mic_muted, on_reply=on_reply)
+                        retry_delay = 0.8
+                        continue
                     if len(keys) > 1:
                         key_start_idx = (key_start_idx + 1) % len(keys)
                         _LIVE_KEY_CURSOR = key_start_idx
                     await asyncio.sleep(retry_delay)
-                    retry_delay = min(8.0, retry_delay * 1.5)
+                    retry_delay = min(4.0 if saw_net_err else 8.0, retry_delay * 1.5)
                     continue
 
                 session_start = time.monotonic()
-                if reconnect_count == 0:
-                    print("Connected! Start speaking (e.g., 'Open Notepad', 'What is on my screen?', 'Open YouTube').\n")
-                    saved_ctx = state_store.STATE.build_startup_context() if state_store.STATE.is_enabled() else ""
-                    if saved_ctx:
-                        try:
-                            await gws.send(json.dumps({
-                                "clientContent": {
-                                    "turns": [{"role": "user", "parts": [{"text": saved_ctx}]}],
-                                    "turnComplete": False,
-                                }
-                            }))
-                        except Exception:
-                            pass
-                    if EXT_BRIDGE.is_connected():
-                        print(f"[DOM] Standard Chrome extension CONNECTED on 127.0.0.1:{EXT_BRIDGE.port} — direct DOM mode ACTIVE.", flush=True)
-                        try:
-                            await gws.send(json.dumps({
-                                "clientContent": {
-                                    "turns": [{"role": "user", "parts": [{"text": "[CDP CONNECTED] Standard Chrome extension DOM bridge is active. Prefer cdp_navigate, cdp_snapshot, cdp_click, cdp_type, cdp_select, and cdp_scroll directly on the user's standard Chrome tabs."}]}],
-                                    "turnComplete": False,
-                                }
-                            }))
-                        except Exception:
-                            pass
-                    elif await asyncio.to_thread(cdp.cdp.is_connected, cdp.DEFAULT_PORT, 0.20):
-                        print(f"[DOM] Fast Chrome CDP connected on 127.0.0.1:{cdp.DEFAULT_PORT} — direct DOM mode ACTIVE.", flush=True)
-                        try:
-                            await gws.send(json.dumps({
-                                "clientContent": {
-                                    "turns": [{"role": "user", "parts": [{"text": "[CDP CONNECTED] Fast Chrome CDP is running. Prefer cdp_navigate, cdp_snapshot, cdp_click, cdp_type, cdp_select, and cdp_scroll for web tasks."}]}],
-                                    "turnComplete": False,
-                                }
-                            }))
-                        except Exception:
-                            pass
-                    else:
-                        print(f"[DOM] Extension bridge listening on 127.0.0.1:{EXT_BRIDGE.port} — load chrome_extension/ in Chrome (or run 'Launch Fast Chrome.bat') for direct DOM mode.", flush=True)
+                _LIVE_CONNECTED = True
+                _LIVE_OFFLINE = False
+                send_init_ctx = reconnect_count == 0
+                if send_init_ctx:
+                    print("Connected! Start speaking (e.g., 'Open Notepad', 'What is on my screen?', 'Open YouTube').\n", flush=True)
                 else:
                     print("[WS] Reconnected to Gemini Live seamlessly — restoring session state.\n", flush=True)
                     state_lines = [
@@ -12124,6 +7708,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 turn_opened_apps: set[str] = set()
                 turn_closed_windows: set[str] = set()
                 turn_closed_tabs: set[str] = set()
+                turn_ui_cache: dict = {}
                 turn_media_state: set[str] = set()
                 turn_failed_sigs: set[tuple[str, str]] = set()
                 turn_nav_blocked_reason: str | None = None
@@ -12142,6 +7727,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 video_order = asyncio.Lock()
                 result_epoch = 0
                 reply_chunks: list[str] = []
+                last_vis_reply = ""
                 turn_flushed = False
                 recent_replies: list[tuple[str, float]] = []
                 disconnect_reason = ""
@@ -12172,46 +7758,61 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     return False
 
                 def _emit_chunk_or_buffer(chunk: str):
-                    nonlocal turn_flushed
+                    nonlocal turn_flushed, last_vis_reply
                     reply_chunks.append(chunk)
                     cur_text = "".join(reply_chunks)
-                    cur_norm = " ".join(cur_text.split()).lower()
-                    if turn_flushed:
-                        print(f"[JARVIS] {chunk}", flush=True)
-                        if on_reply is not None:
-                            on_reply(cur_text, False)
+                    _, visible_text = _tools_mod.dedupe_reply_sentences(
+                        cur_text, recent_replies, stream_started=turn_flushed
+                    )
+                    if not visible_text:
                         return
-                    if _is_dup_reply(cur_norm):
+                    vis_norm = " ".join(visible_text.split()).lower()
+                    if turn_flushed:
+                        if visible_text == last_vis_reply or len(visible_text) < len(last_vis_reply):
+                            return
+                        last_vis_reply = visible_text
+                        if chunk:
+                            print(f"[JARVIS] {chunk}", flush=True)
+                        if on_reply is not None:
+                            on_reply(visible_text, False)
+                        return
+                    if _is_dup_reply(vis_norm):
                         return
                     turn_flushed = True
-                    print(f"[JARVIS] {cur_text}", flush=True)
+                    last_vis_reply = visible_text
+                    print(f"[JARVIS] {visible_text}", flush=True)
                     if on_reply is not None:
-                        on_reply(cur_text, False)
+                        on_reply(visible_text, False)
 
                 def _finish_reply_turn():
-                    nonlocal turn_flushed, recent_replies
+                    nonlocal turn_flushed, recent_replies, last_vis_reply
                     if not reply_chunks:
                         turn_flushed = False
+                        last_vis_reply = ""
                         return
                     cur_text = "".join(reply_chunks)
-                    cur_norm = " ".join(cur_text.split()).lower()
+                    _, final_vis = _tools_mod.dedupe_reply_sentences(
+                        cur_text, recent_replies, is_final=True, stream_started=turn_flushed
+                    )
+                    cur_norm = " ".join(final_vis.split()).lower()
                     now_t = time.monotonic()
-                    is_dup = not turn_flushed and _is_dup_reply(cur_norm)
+                    is_dup = not final_vis or (not turn_flushed and _is_dup_reply(cur_norm))
                     if not is_dup:
                         if not turn_flushed:
-                            print(f"[JARVIS] {cur_text}", flush=True)
+                            print(f"[JARVIS] {final_vis}", flush=True)
                         if on_reply is not None:
-                            on_reply(cur_text, True)
+                            on_reply(final_vis, True)
                         if cur_norm:
                             recent_replies.append((cur_norm, now_t))
                             if len(recent_replies) > 8:
                                 recent_replies = recent_replies[-8:]
-                            _record_session_line("JARVIS", cur_text)
+                            _record_session_line("JARVIS", final_vis)
                     reply_chunks.clear()
+                    last_vis_reply = ""
                     turn_flushed = False
 
                 _READ_ONLY_TOOLS = frozenset({"list_open_windows", "list_ui_elements", "see_screen",
-                                               "read_image_text", "list_watches"})
+                                               "read_image_text", "list_watches", "cdp_read_tabs", "get_site_playbook"})
                 _FOCUS_HOTKEYS = {("ctrl", "l"), ("alt", "n"), ("/",), ("ctrl", "f")}
 
                 local_speech = LocalSpeech()
@@ -12226,6 +7827,78 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 last_logged_local = ""
                 early_fired_targets: dict[str, float] = {}
                 local_instant_done: dict[str, float] = {}
+                killed_user_turn_seq: int | None = None
+                killed_mono = -10.0
+                kill_mute_turn = False
+                ev_loop = asyncio.get_running_loop()
+
+                def _cancel_inflight_on_loop(_kill_seq: int) -> None:
+                    nonlocal early_bare, early_bare_src, early_bare_text, model_turn_done
+                    nonlocal local_first, attempted, turn_nav_blocked_reason, turn_user_text
+                    nonlocal killed_user_turn_seq, killed_mono, turn_flushed, kill_mute_turn
+                    killed_user_turn_seq = user_turn_seq
+                    killed_mono = time.monotonic()
+                    kill_mute_turn = True
+                    early_stop.set()
+                    early_bare_stop.set()
+                    early_bare = False
+                    early_bare_src = None
+                    early_bare_text = ""
+                    early_aliases.clear()
+                    fragments.clear()
+                    early_fired_targets.clear()
+                    local_instant_done.clear()
+                    session_history.clear()
+                    recent_replies.clear()
+                    cancelled_tool_ids.clear()
+                    turn_tool_counts.clear()
+                    turn_submitted_queries.clear()
+                    turn_opened_apps.clear()
+                    turn_closed_windows.clear()
+                    turn_closed_tabs.clear()
+                    turn_ui_cache.clear()
+                    turn_media_state.clear()
+                    turn_failed_sigs.clear()
+                    turn_user_text = ""
+                    turn_exec_tools.clear()
+                    attempted = False
+                    local_first = False
+                    model_turn_done = True
+                    turn_nav_blocked_reason = None
+                    reply_chunks.clear()
+                    last_vis_reply = ""
+                    turn_flushed = False
+                    player.clear()
+                    if on_reply is not None:
+                        try:
+                            on_reply("", True)
+                        except Exception:
+                            pass
+                    cancelled_n = 0
+                    for t in list(tool_tasks):
+                        if not t.done():
+                            t.cancel()
+                            cancelled_n += 1
+                    if cancelled_n:
+                        print(f"[KILL] Cancelled {cancelled_n} in-flight tool task(s).", flush=True)
+                    if not APP_EXIT.is_set() and not ev_loop.is_closed():
+                        asyncio.create_task(ws_send(json.dumps({
+                            "clientContent": {
+                                "turns": [{"role": "user", "parts": [{"text": (
+                                    "[SYSTEM RESET — USER PRESSED ESC×2]: ALL previous tasks, goals, chat watches, "
+                                    "and pending actions have been STOPPED AND FORGOTTEN permanently. "
+                                    "Do NOT resume, retry, follow up on, or mention continuing any prior task. "
+                                    "Wait silently for the user's brand-new command."
+                                )}]}],
+                                "turnComplete": False,
+                            }
+                        })))
+
+                def _session_kill_hook(kill_seq: int) -> None:
+                    if not ev_loop.is_closed():
+                        ev_loop.call_soon_threadsafe(_cancel_inflight_on_loop, kill_seq)
+
+                set_active_cancel_hook(_session_kill_hook)
 
                 def begin_turn():
                     nonlocal early_stop, original, attempted, user_turn_seq, turn_nav_blocked_reason
@@ -12248,6 +7921,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     turn_opened_apps.clear()
                     turn_closed_windows.clear()
                     turn_closed_tabs.clear()
+                    turn_ui_cache.clear()
                     turn_media_state.clear()
                     turn_failed_sigs.clear()
                     turn_nav_blocked_reason = None
@@ -12281,10 +7955,17 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     nonlocal attempted, local_first, model_turn_done, last_in_tx_ts, original
                     nonlocal early_bare, early_bare_src, early_bare_text, early_bare_stop, last_logged_local
                     prefix = " ".join(parts)
+                    if local and hotkeys_mod.is_wake_word_enabled():
+                        ww_ok, ww_cmd = hotkeys_mod.match_wake_word(prefix)
+                        if not ww_ok or not ww_cmd:
+                            return
+                        parts = [ww_cmd]
+                        prefix = ww_cmd
                     if (len(prefix) > 180 or _is_cancel_utterance(prefix)
                             or _is_cancel_utterance("".join(parts))
                             or _re.search(r"\b(no|wait|instead|actually|don't|dont|not)\b", prefix, _re.I)
-                            or mic_muted() or GOAL_ACTIVE.is_set()):
+                            or mic_muted() or GOAL_ACTIVE.is_set()
+                            or modes_mod.get_mode() == "background"):
                         early_bare_stop.set()
                         early_bare = False
                         early_stop.set()
@@ -12320,7 +8001,11 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 return
                     if tool_lock.locked() or tool_tasks or (not model_turn_done and (attempted or early_stop.is_set())):
                         return
-                    inst = _local_instant_command(parts) if local else None
+                    inst = _local_instant_command(parts) if (local and "[unk]" not in prefix.lower()) else None
+                    if inst is not None:
+                        _inst_words = _normalize_early_text(prefix).split()
+                        if len(_inst_words) < 2:
+                            inst = None
                     if inst is not None:
                         t_name, t_args, action_key = inst
                         if (time.monotonic() - early_fired_targets.get(action_key, -10.0)) >= 2.5:
@@ -12372,10 +8057,12 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 async def start_first_step(app, original, stop, launch, local, delay=0.03, bare_stop=None):
                     nonlocal early_window, ui_mutation_seq, result_epoch, early_bare
                     global _PREFERRED_BROWSER, _EARLY_LAST_SITE
+                    if modes_mod.get_mode() == "background":
+                        return
                     # Let a quick correction or an incoming tool supersede the prefix.
                     await asyncio.sleep(delay)
                     if (stop.is_set() or (bare_stop is not None and bare_stop.is_set())
-                            or tool_lock.locked() or mic_muted()):
+                            or tool_lock.locked() or mic_muted() or modes_mod.get_mode() == "background"):
                         return
                     async with tool_lock:
                         if bare_stop is not None and bare_stop is early_bare_stop:
@@ -12408,11 +8095,43 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                             if live_screen:
                                 frame_request.set()
 
-                async def handle_tool_call(tc: dict, tc_mut_seq: int = 0, tc_user_seq: int = 0):
+                async def handle_tool_call(tc: dict, tc_mut_seq: int = 0, tc_user_seq: int = 0, tc_kill_seq: int | None = None):
                     nonlocal turn_nav_blocked_reason, ui_mutation_seq, result_epoch
+                    fcs = tc.get("functionCalls") or []
+                    answered_idxs: set[int] = set()
+                    responses = []
+                    responses_sent = False
+
+                    def _build_cancel_responses() -> list[dict]:
+                        out_c = []
+                        for i_fc, fc_c in enumerate(fcs):
+                            if i_fc in answered_idxs:
+                                continue
+                            answered_idxs.add(i_fc)
+                            out_c.append({
+                                "id": fc_c.get("id"),
+                                "name": fc_c.get("name"),
+                                "response": {"result": {
+                                    "ok": False,
+                                    "cancelled": True,
+                                    "error": "Terminated by user (double-tap Esc). Do NOT retry or resume this task.",
+                                }},
+                            })
+                        return out_c
+
+                    def _is_killed() -> bool:
+                        return (
+                            (tc_kill_seq is not None and _KILL_SEQ != tc_kill_seq)
+                            or (killed_user_turn_seq is not None and tc_user_seq == killed_user_turn_seq)
+                        )
+
                     try:
+                        if _is_killed():
+                            c_resps = _build_cancel_responses()
+                            if c_resps and not APP_EXIT.is_set():
+                                await ws_send(json.dumps({"toolResponse": {"functionResponses": c_resps}}))
+                            return
                         async with tool_lock:
-                            responses = []
                             pending_images: list[str] = []
                             seen_batch: dict[tuple[str, str], int] = {}
                             batch_click_ui_ok = False
@@ -12422,14 +8141,19 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                             batch_stop_reason: str | None = None
                             batch_allowed_next: set[str] = set()
                             is_stale_overlap = tc_mut_seq < ui_mutation_seq and tc_user_seq == user_turn_seq
-                            for fc in tc.get("functionCalls") or []:
+                            for fc_idx, fc in enumerate(fcs):
+                                if _is_killed():
+                                    responses.extend(_build_cancel_responses())
+                                    break
                                 fc_id = fc.get("id")
                                 if fc_id and fc_id in cancelled_tool_ids:
                                     cancelled_tool_ids.discard(fc_id)
+                                    answered_idxs.add(fc_idx)
                                     continue
                                 name = fc.get("name")
                                 args = fc.get("args") or {}
                                 if is_stale_overlap and name not in _READ_ONLY_TOOLS and name not in ("stop_watching",):
+                                    answered_idxs.add(fc_idx)
                                     responses.append({
                                         "id": fc_id,
                                         "name": name,
@@ -12449,6 +8173,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                         _hk_next = tuple(KEY_ALIASES.get(str(k).lower().strip(), str(k).lower().strip()) for k in (args.get("keys") or []) if str(k).strip())
                                         allow_this = _hk_next in _FOCUS_HOTKEYS
                                     if not allow_this:
+                                        answered_idxs.add(fc_idx)
                                         responses.append({
                                             "id": fc_id,
                                             "name": name,
@@ -12463,6 +8188,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 if batch_auto_unmuted and name == "click_ui_element":
                                     u_tgt = str(args.get("name") or "").strip().lower()
                                     if u_tgt in ("unmute", "toggle audio", "audio is muted", "sound off", "tap to unmute", "click to unmute"):
+                                        answered_idxs.add(fc_idx)
                                         responses.append({
                                             "id": fc_id,
                                             "name": name,
@@ -12475,6 +8201,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                         continue
                                 effective_input_block = batch_input_blocked_reason or turn_nav_blocked_reason
                                 if name == "type_text" and effective_input_block:
+                                    answered_idxs.add(fc_idx)
                                     responses.append({
                                         "id": fc_id,
                                         "name": name,
@@ -12505,13 +8232,16 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     turn_media_state=turn_media_state,
                                     turn_closed_tabs=turn_closed_tabs,
                                     batch_ui_mutated=batch_ui_mutated,
+                                    turn_ui_cache=turn_ui_cache,
                                 )
                                 if blocked is not None:
+                                    answered_idxs.add(fc_idx)
                                     responses.append({"id": fc_id, "name": name, "response": {"result": blocked}})
                                     continue
                                 _inst_k = _instant_action_key(str(name), args)
                                 if _inst_k and (time.monotonic() - local_instant_done.get(_inst_k, -10.0) < 2.5):
                                     local_instant_done.pop(_inst_k, None)
+                                    answered_idxs.add(fc_idx)
                                     responses.append({
                                         "id": fc_id,
                                         "name": name,
@@ -12524,9 +8254,18 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     continue
                                 print(f"[TOOL] {name}({args})", flush=True)
                                 if name == "execute_goal":
-                                    tool_timeout = 120.0
-                                elif name == "send_chat_message":
+                                    try:
+                                        tool_timeout = max(30.0, min(1800.0, float(os.getenv("DESKTOP_GOAL_TIMEOUT", "300").strip() or "300")))
+                                    except ValueError:
+                                        tool_timeout = 300.0
+                                elif name in ("send_chat_message", "screenshot_and_send"):
                                     tool_timeout = 20.0
+                                elif name == "delete_chat_message":
+                                    try:
+                                        _dc_to = max(1, min(20, int(args.get("count") or 1)))
+                                    except (TypeError, ValueError):
+                                        _dc_to = 1
+                                    tool_timeout = min(60.0, max(10.0, _dc_to * 4.5 + 4.0))
                                 elif name == "wait_for_screen":
                                     try:
                                         tool_timeout = min(25.0, max(9.0, float(args.get("max_seconds") or 8.0) + 5.0))
@@ -12540,6 +8279,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                         asyncio.to_thread(run_tool, name, args),
                                         timeout=tool_timeout,
                                     )
+                                    _tools_mod.record_turn_ui_cache(str(name), args, res, img_b64, turn_ui_cache)
                                     if img_b64:
                                         pending_images.append(img_b64)
                                 except asyncio.TimeoutError:
@@ -12627,8 +8367,15 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     if name in ("click_ui_element", "click_tag", "click_screen", "manage_tabs", "open_app", "close_window", "focus_window", "press_hotkey", "execute_goal", "send_chat_message", "upload_file", "cdp_open", "cdp_navigate", "cdp_click", "cdp_type", "cdp_select", "cdp_scroll") or res.get("screen_changed"):
                                         batch_ui_mutated = True
                                         ui_mutation_seq += 1
-                                        if live_screen and name in ("upload_file", "cdp_open", "cdp_navigate", "cdp_click", "cdp_type", "cdp_select", "cdp_scroll"):
+                                        if live_screen:
                                             frame_request.set()
+                                if isinstance(res, dict) and not GOAL_ACTIVE.is_set():
+                                    if name == "open_app" and res.get("ok") and (res.get("still_opening") or res.get("ui_ready") is False):
+                                        _schedule_load_resume(f"opened {args.get('name')}", turn_user_text, str(res.get("window") or ""), min_wait=1.0)
+                                    elif name == "send_chat_message" and res.get("not_found"):
+                                        _schedule_load_resume(f"waiting for {args.get('app') or 'chat'} to finish loading", turn_user_text, str(args.get("app") or ""), min_wait=1.2)
+                                    elif name == "wait_for_screen" and res.get("ok") and res.get("settled"):
+                                        _schedule_load_resume("wait_for_screen settled", turn_user_text, str(res.get("active_window") or ""), min_wait=0.35)
                                 if isinstance(res, dict) and name not in _READ_ONLY_TOOLS and name not in ("stop_watching",):
                                     if res.get("ok") is False or (name in ("click_ui_element", "click_tag", "click_screen") and res.get("type") not in ("Edit", "ComboBox") and res.get("screen_changed") is False):
                                         batch_stop_reason = (
@@ -12748,6 +8495,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     if q_hint:
                                         res["queue_hint"] = q_hint
                                 responses.append({"id": fc_id, "name": name, "response": {"result": res}})
+                                answered_idxs.add(fc_idx)
                             # Keep verification images and the matching response
                             # together. Supersede older captures still in flight.
                             async with video_order:
@@ -12757,12 +8505,17 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                         return
                                 if responses:
                                     await ws_send(json.dumps({"toolResponse": {"functionResponses": responses}}))
+                                    responses_sent = True
                             if APP_EXIT.is_set():
                                 await asyncio.sleep(0.12)
                                 if hasattr(gws, "close"):
                                     await gws.close()
                                 return
                     except asyncio.CancelledError:
+                        if not APP_EXIT.is_set() and not responses_sent and _is_killed():
+                            c_resps = responses + _build_cancel_responses()
+                            if c_resps and not ev_loop.is_closed():
+                                asyncio.create_task(ws_send(json.dumps({"toolResponse": {"functionResponses": c_resps}})))
                         return
 
                 async def send_mic():
@@ -12790,7 +8543,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 async def recv_gemini():
                     global _LAST_MEDIA_INTENT, _LAST_SCROLL_INTENT, _LAST_SCROLL_INTENT_TS
                     nonlocal disconnect_reason, turn_nav_blocked_reason, user_turn_seq, model_turn_done, last_in_tx_ts
-                    nonlocal local_first, turn_user_text
+                    nonlocal local_first, turn_user_text, killed_user_turn_seq, kill_mute_turn
                     try:
                         async for raw in gws:
                             msg = json.loads(raw)
@@ -12803,7 +8556,25 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                             if tc:
                                 early_stop.set()
                                 fcs = tc.get("functionCalls") or []
-                                if any(fc.get("name") == "quit_jarvis" for fc in fcs):
+                                is_quit_tc = any(fc.get("name") == "quit_jarvis" for fc in fcs)
+                                if not is_quit_tc and (kill_mute_turn or (killed_user_turn_seq is not None and user_turn_seq == killed_user_turn_seq)):
+                                    c_resps = [
+                                        {
+                                            "id": fc.get("id"),
+                                            "name": fc.get("name"),
+                                            "response": {"result": {
+                                                "ok": False,
+                                                "cancelled": True,
+                                                "error": "Terminated by user (double-tap Esc). Do NOT retry or resume this task.",
+                                            }},
+                                        }
+                                        for fc in fcs
+                                    ]
+                                    if c_resps:
+                                        await ws_send(json.dumps({"toolResponse": {"functionResponses": c_resps}}))
+                                    print("[KILL] Suppressed queued toolCall from terminated turn.", flush=True)
+                                    continue
+                                if is_quit_tc:
                                     print("[TOOL] quit_jarvis({})", flush=True)
                                     cancel_active_goal("quit_jarvis requested")
                                     cancel_watch_chat("quit_jarvis requested")
@@ -12824,7 +8595,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     if hasattr(gws, "close"):
                                         await gws.close()
                                     return
-                                t = asyncio.create_task(handle_tool_call(tc, ui_mutation_seq, user_turn_seq))
+                                t = asyncio.create_task(handle_tool_call(tc, ui_mutation_seq, user_turn_seq, _KILL_SEQ))
                                 tool_tasks.add(t)
                                 t.add_done_callback(tool_tasks.discard)
                                 continue
@@ -12834,7 +8605,12 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 local_first = False
                                 early_stop.set()
                                 player.clear()
-                                _finish_reply_turn()
+                                if not kill_mute_turn:
+                                    _finish_reply_turn()
+                                else:
+                                    reply_chunks.clear()
+                                    last_vis_reply = ""
+                                    turn_flushed = False
                                 model_turn_done = True
 
                             in_tx = (sc.get("inputTranscription") or {}).get("text")
@@ -12843,9 +8619,22 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 _record_session_line("YOU", in_tx)
                                 now_tx = time.monotonic()
                                 if in_tx.strip() and any(ch.isalnum() for ch in in_tx):
-                                    if not local_first and not tool_lock.locked() and (
-                                            model_turn_done or now_tx - last_in_tx_ts > 2.5):
-                                        begin_turn()
+                                    is_fresh_after_kill = killed_user_turn_seq is not None and (now_tx - killed_mono) >= 0.4
+                                    if is_fresh_after_kill:
+                                        killed_user_turn_seq = None
+                                        kill_mute_turn = False
+                                    elif killed_user_turn_seq is None:
+                                        kill_mute_turn = False
+                                    if not local_first and (
+                                        is_fresh_after_kill
+                                        or (not tool_lock.locked() and (model_turn_done or now_tx - last_in_tx_ts > 2.5))
+                                    ):
+                                        if not GOAL_ACTIVE.is_set() and not _is_cancel_utterance(in_tx):
+                                            GOAL_CANCEL.clear()
+                                        if is_fresh_after_kill and tool_lock.locked():
+                                            user_turn_seq += 1
+                                        else:
+                                            begin_turn()
                                     local_first = False
                                     last_in_tx_ts = now_tx
                                     model_turn_done = False
@@ -12884,19 +8673,26 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     nav.WATCHES.handle(sys.modules[__name__], "stop_watch", {})
                                     if SCREEN_MONITOR.is_running() and _re_tx.search(r"\b(monitor|monitoring|watch|watching|ad|ads)\b", low):
                                         SCREEN_MONITOR.stop()
-                                if WATCH_ACTIVE.is_set() and _is_watch_cancel_utterance(in_tx):
+                                if GOAL_PAUSED.is_set() and goal_pause.is_resume_utterance(in_tx):
+                                    resume_active_goal()
+                                    _follow = goal_pause.extract_resume_followup(in_tx)
+                                    if _follow:
+                                        steer_active_goal(_follow)
+                                        flush_goal_steer(force=True)
+                                elif WATCH_ACTIVE.is_set() and _is_watch_cancel_utterance(in_tx):
                                     cancel_watch_chat(f"Spoke '{in_tx.strip()}'")
                                 elif GOAL_ACTIVE.is_set() and not _is_cancel_utterance(in_tx):
                                     steer_active_goal(in_tx)
 
-                            for part in (sc.get("modelTurn") or {}).get("parts") or []:
-                                data = (part.get("inlineData") or {}).get("data")
-                                if data:
-                                    player.push(base64.b64decode(data))
+                            if not kill_mute_turn:
+                                for part in (sc.get("modelTurn") or {}).get("parts") or []:
+                                    data = (part.get("inlineData") or {}).get("data")
+                                    if data:
+                                        player.push(base64.b64decode(data))
 
-                            out_tx = (sc.get("outputTranscription") or {}).get("text")
-                            if out_tx:
-                                _emit_chunk_or_buffer(out_tx)
+                                out_tx = (sc.get("outputTranscription") or {}).get("text")
+                                if out_tx:
+                                    _emit_chunk_or_buffer(out_tx)
 
                             if sc.get("turnComplete"):
                                 if GOAL_ACTIVE.is_set():
@@ -12905,7 +8701,11 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 local_speech.push(None, True)
                                 early_stop.set()
                                 model_turn_done = True
-                                if reply_chunks:
+                                if kill_mute_turn:
+                                    reply_chunks.clear()
+                                    last_vis_reply = ""
+                                    turn_flushed = False
+                                elif reply_chunks:
                                     _finish_reply_turn()
                     except websockets.exceptions.ConnectionClosed as exc:
                         disconnect_reason = str(exc)
@@ -12915,40 +8715,78 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                         return
 
                 async def stream_screen():
-                    # High-res (1280px q=72) change-gated live streaming with adaptive Skydive-style FPS.
+                    # Fast default live streaming (1280px q=65) with localized-change detection and adaptive FPS.
+                    try:
+                        live_max_dim = max(960, min(2200, int(os.getenv("DESKTOP_LIVE_MAX_DIM", "1280").strip() or "1280")))
+                    except ValueError:
+                        live_max_dim = 1280
+                    try:
+                        live_quality = max(55, min(90, int(os.getenv("DESKTOP_LIVE_QUALITY", "65").strip() or "65")))
+                    except ValueError:
+                        live_quality = 65
+                    privacy_pause_enabled = os.getenv("DESKTOP_PRIVACY_PAUSE_LIVE", "1").strip().lower() not in ("0", "false", "no", "off")
+                    privacy_paused = False
                     deadline = 0.0
                     last_sent = float("-inf")
                     last_stream_thumb = None
                     last_motion_ts = 0.0
+                    pending_force = False
 
                     def _grab_if_changed(prev_t, force_send: bool):
                         if capture_screen_jpeg_b64 is not _REAL_CAPTURE_FN:
-                            return capture_screen_jpeg_b64(1280, 72), prev_t, 0.0
+                            return capture_screen_jpeg_b64(live_max_dim, live_quality), prev_t, 0.0
                         raw_img = ImageGrab.grab()
                         thumb_arr = np.asarray(raw_img.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.float32)
-                        diff = float(np.mean(np.abs(thumb_arr - prev_t))) if prev_t is not None else 999.0
-                        if prev_t is not None and not force_send and diff < 1.0:
+                        if prev_t is not None:
+                            abs_diff = np.abs(thumb_arr - prev_t)
+                            diff = float(np.mean(abs_diff))
+                            p98 = float(np.percentile(abs_diff, 98))
+                        else:
+                            diff = 999.0
+                            p98 = 255.0
+                        if prev_t is not None and not force_send and diff < 0.4 and p98 < 8.0:
                             return None, thumb_arr, diff
-                        raw_img.thumbnail((1280, 1280), Image.Resampling.BILINEAR)
+                        raw_img.thumbnail((live_max_dim, live_max_dim), Image.Resampling.BILINEAR)
                         buf_s = io.BytesIO()
-                        raw_img.convert("RGB").save(buf_s, format="JPEG", quality=72)
+                        raw_img.convert("RGB").save(buf_s, format="JPEG", quality=live_quality)
                         return base64.b64encode(buf_s.getvalue()).decode("ascii"), thumb_arr, diff
 
                     while not APP_EXIT.is_set():
-                        force_send = False
+                        force_send = pending_force
                         delay = deadline - time.monotonic()
-                        if delay > 0:
+                        if delay > 0 and not pending_force:
                             try:
                                 await asyncio.wait_for(frame_request.wait(), timeout=delay)
                             except asyncio.TimeoutError:
                                 pass
                             else:
                                 frame_request.clear()
+                                pending_force = True
                                 force_send = True
-                                if time.monotonic() - last_sent < 0.35:
-                                    continue
+                        elif frame_request.is_set():
+                            frame_request.clear()
+                            pending_force = True
+                            force_send = True
+                        if pending_force:
+                            since_last = time.monotonic() - last_sent
+                            if since_last < 0.12:
+                                await asyncio.sleep(0.12 - since_last)
                         if APP_EXIT.is_set():
                             return
+                        pending_force = False
+                        if privacy_pause_enabled:
+                            fg_title = _active_window_title()
+                            if _is_sensitive_live_screen_title(fg_title):
+                                if not privacy_paused:
+                                    privacy_paused = True
+                                    print(f"[PRIVACY] Live screen streaming paused on sensitive window: {fg_title[:60]}", flush=True)
+                                last_stream_thumb = None
+                                deadline = time.monotonic() + 0.45
+                                await asyncio.sleep(0.35)
+                                continue
+                            if privacy_paused:
+                                privacy_paused = False
+                                print("[PRIVACY] Live screen streaming resumed.", flush=True)
                         now_s = time.monotonic()
                         base_fps = max(0.2, min(2.5, get_live_fps()))
                         is_active = GOAL_ACTIVE.is_set() or (now_s - _LAST_ACTIVITY_TS) < 6.0 or (now_s - last_motion_ts) < 4.0
@@ -12973,6 +8811,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 return
                             if epoch != result_epoch:
                                 deadline = 0.0
+                                pending_force = force_send
                                 continue
                             upload = time.monotonic()
                             if not await send_video(image):
@@ -13025,6 +8864,20 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     }))
                                     if not ok:
                                         return
+                            if not tool_lock.locked():
+                                wake_prompt = _pop_ready_load_resume()
+                                if wake_prompt:
+                                    if live_screen:
+                                        frame_request.set()
+                                        await asyncio.sleep(0.18)
+                                    ok = await ws_send(json.dumps({
+                                        "clientContent": {
+                                            "turns": [{"role": "user", "parts": [{"text": wake_prompt}]}],
+                                            "turnComplete": True,
+                                        }
+                                    }))
+                                    if not ok:
+                                        return
                             for notice in _drain_watch_notices():
                                 if on_reply is not None:
                                     on_reply(notice, True)
@@ -13034,7 +8887,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
 
                 async def send_user_text():
                     global _LAST_MEDIA_INTENT, _LAST_SCROLL_INTENT, _LAST_SCROLL_INTENT_TS
-                    nonlocal local_first, turn_user_text, model_turn_done, last_in_tx_ts
+                    nonlocal local_first, turn_user_text, model_turn_done, last_in_tx_ts, killed_user_turn_seq, user_turn_seq, kill_mute_turn
                     import re as _re_typed
                     try:
                         while not APP_EXIT.is_set():
@@ -13045,11 +8898,18 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     continue
                                 _report_screen_activity()
                                 print(f"[YOU]   {clean_t} (typed)", flush=True)
+                                _clear_load_resume()
                                 _record_session_line("YOU", clean_t)
                                 player.clear()
                                 early_stop.set()
+                                killed_user_turn_seq = None
+                                kill_mute_turn = False
+                                if not GOAL_ACTIVE.is_set() and not _is_cancel_utterance(clean_t):
+                                    GOAL_CANCEL.clear()
                                 if not tool_lock.locked():
                                     begin_turn()
+                                else:
+                                    user_turn_seq += 1
                                 local_first = False
                                 last_in_tx_ts = time.monotonic()
                                 model_turn_done = False
@@ -13079,10 +8939,45 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     nav.WATCHES.handle(sys.modules[__name__], "stop_watch", {})
                                     if SCREEN_MONITOR.is_running() and _re_typed.search(r"\b(monitor|monitoring|watch|watching|ad|ads)\b", low):
                                         SCREEN_MONITOR.stop()
-                                if WATCH_ACTIVE.is_set() and _is_watch_cancel_utterance(clean_t):
+                                if GOAL_PAUSED.is_set() and goal_pause.is_resume_utterance(clean_t):
+                                    resume_active_goal()
+                                    _follow = goal_pause.extract_resume_followup(clean_t)
+                                    if _follow:
+                                        steer_active_goal(_follow)
+                                        flush_goal_steer(force=True)
+                                elif WATCH_ACTIVE.is_set() and _is_watch_cancel_utterance(clean_t):
                                     cancel_watch_chat(f"Typed '{clean_t}'")
                                 elif GOAL_ACTIVE.is_set() and not _is_cancel_utterance(clean_t):
                                     steer_active_goal(clean_t)
+                                elif not GOAL_ACTIVE.is_set() and not tool_lock.locked():
+                                    typed_inst = _local_instant_command([clean_t], include_open=True)
+                                    if typed_inst is not None:
+                                        t_name, t_args, action_key = typed_inst
+                                        local_instant_done[action_key] = time.monotonic()
+                                        print(f"[LOCAL] typed instant -> {action_key}", flush=True)
+                                        async def _run_typed_local(tn=t_name, ta=t_args, ak=action_key, kseq=_KILL_SEQ):
+                                            nonlocal ui_mutation_seq, result_epoch
+                                            async with tool_lock:
+                                                if GOAL_ACTIVE.is_set() or _KILL_SEQ != kseq:
+                                                    return
+                                                try:
+                                                    r_loc, _ = await asyncio.to_thread(run_tool, tn, ta)
+                                                    if isinstance(r_loc, dict) and r_loc.get("ok"):
+                                                        local_instant_done[ak] = time.monotonic()
+                                                        ui_mutation_seq += 1
+                                                        result_epoch += 1
+                                                        if live_screen:
+                                                            frame_request.set()
+                                                    else:
+                                                        local_instant_done.pop(ak, None)
+                                                except Exception as exc:
+                                                    local_instant_done.pop(ak, None)
+                                                    print(f"[LOCAL] {tn} error: {exc}", flush=True)
+                                        tt = asyncio.create_task(_run_typed_local())
+                                        tool_tasks.add(tt)
+                                        tt.add_done_callback(tool_tasks.discard)
+                                if live_screen:
+                                    frame_request.set()
                                 ok = await ws_send(json.dumps({
                                     "clientContent": {
                                         "turns": [{"role": "user", "parts": [{"text": clean_t}]}],
@@ -13096,6 +8991,39 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     except asyncio.CancelledError:
                         return
 
+                async def _send_initial_context():
+                    try:
+                        saved_ctx = state_store.STATE.build_startup_context() if state_store.STATE.is_enabled() else ""
+                        if saved_ctx:
+                            await ws_send(json.dumps({
+                                "clientContent": {
+                                    "turns": [{"role": "user", "parts": [{"text": saved_ctx}]}],
+                                    "turnComplete": False,
+                                }
+                            }))
+                        if EXT_BRIDGE.is_connected():
+                            print(f"[DOM] Standard Chrome extension CONNECTED on 127.0.0.1:{EXT_BRIDGE.port} — direct DOM mode ACTIVE.", flush=True)
+                            await ws_send(json.dumps({
+                                "clientContent": {
+                                    "turns": [{"role": "user", "parts": [{"text": "[CDP CONNECTED] Standard Chrome extension DOM bridge is active. Prefer cdp_navigate, cdp_snapshot, cdp_click, cdp_type, cdp_select, and cdp_scroll directly on the user's standard Chrome tabs."}]}],
+                                    "turnComplete": False,
+                                }
+                            }))
+                        elif await asyncio.to_thread(cdp.cdp.is_connected, cdp.DEFAULT_PORT, 0.20):
+                            print(f"[DOM] Fast Chrome CDP connected on 127.0.0.1:{cdp.DEFAULT_PORT} — direct DOM mode ACTIVE.", flush=True)
+                            await ws_send(json.dumps({
+                                "clientContent": {
+                                    "turns": [{"role": "user", "parts": [{"text": "[CDP CONNECTED] Fast Chrome CDP is running. Prefer cdp_navigate, cdp_snapshot, cdp_click, cdp_type, cdp_select, and cdp_scroll for web tasks."}]}],
+                                    "turnComplete": False,
+                                }
+                            }))
+                        else:
+                            print(f"[DOM] Extension bridge starting on 127.0.0.1:{EXT_BRIDGE.port} — load chrome_extension/ in Chrome (or run 'Launch Fast Chrome.bat') for direct DOM mode.", flush=True)
+                    except asyncio.CancelledError:
+                        return
+                    except Exception:
+                        pass
+
                 tasks = [
                     asyncio.create_task(local_speech.listen(lambda text: consider_prefix([text], local=True))),
                     asyncio.create_task(send_mic()),
@@ -13104,6 +9032,9 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     asyncio.create_task(monitor_network()),
                     asyncio.create_task(sync_mode()),
                 ]
+                ctx_task = asyncio.create_task(_send_initial_context()) if send_init_ctx else None
+                if _DEFERRED_BOOT_ENABLED:
+                    _start_deferred_services_once(on_reply=on_reply, delay_s=0.15)
                 if live_screen:
                     tasks.append(asyncio.create_task(stream_screen()))
 
@@ -13116,102 +9047,353 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 try:
                     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 finally:
+                    clear_active_cancel_hook(_session_kill_hook)
                     early_stop.set()
+                    early_bare_stop.set()
                     local_speech = None
+                    if ctx_task is not None and not ctx_task.done():
+                        ctx_task.cancel()
                     for t in tasks:
                         if not t.done():
                             t.cancel()
                     for t in list(tool_tasks):
                         if not t.done():
                             t.cancel()
-                    await asyncio.gather(*tasks, *tool_tasks, return_exceptions=True)
+                    await asyncio.gather(*tasks, *tool_tasks, *([ctx_task] if ctx_task is not None else []), return_exceptions=True)
 
+            _LIVE_CONNECTED = False
             if APP_EXIT.is_set():
                 break
             player.clear()
             uptime = time.monotonic() - session_start
-            retry_delay = 0.8 if uptime > 15.0 else min(8.0, retry_delay * 1.5)
+            retry_delay = 0.8 if uptime > 15.0 else min(4.0, retry_delay * 1.5)
             if uptime < 15.0 and len(keys) > 1:
                 key_start_idx = (key_start_idx + 1) % len(keys)
             reconnect_count += 1
             reason_note = f" ({disconnect_reason})" if disconnect_reason else ""
-            print(f"\n[WS] Session interrupted{reason_note}; reconnecting in {retry_delay:.1f}s...", flush=True)
-            await asyncio.sleep(retry_delay)
+            if not await asyncio.to_thread(_offline_net_reachable):
+                print(f"\n[WS] Session interrupted{reason_note}; network offline.", flush=True)
+                await _run_offline_session_async(mic_queue, mic_muted=mic_muted, on_reply=on_reply)
+                retry_delay = 0.8
+            else:
+                print(f"\n[WS] Session interrupted{reason_note}; reconnecting in {retry_delay:.1f}s...", flush=True)
+                await asyncio.sleep(retry_delay)
     finally:
+        _LIVE_CONNECTED = False
+        _LIVE_OFFLINE = False
         mic_stream.stop()
         mic_stream.close()
         player.stop()
         _stop_ocr_worker()
+        try:
+            import screen_recall as _sr_stop
+            _sr_stop.stop_recorder()
+        except Exception:
+            pass
 
 
 
-def init_persistent_state(path=None, start_file_index: bool | None = None) -> dict:
+def _offline_run_tool_adapter(tool_name: str, args: dict) -> tuple[dict, str | None]:
+    """Map offline_commands tool names cleanly onto this repo's registered tools."""
+    if tool_name == "find_disk_files":
+        r_f, img_f = run_tool("find_file", {"query": str(args.get("query") or ""), "limit": 8})
+        if args.get("open_first") and isinstance(r_f, dict):
+            ms = r_f.get("matches") or []
+            if ms and ms[0].get("path"):
+                return run_tool("open_file", {"path": ms[0]["path"]})
+        return r_f, img_f
+    if tool_name == "system_control":
+        return run_tool("system_control", args)
+    return run_tool(tool_name, args)
+
+
+def _is_network_down_err(exc_low: str) -> bool:
+    """Return True when a connection exception indicates DNS or network outage (not an auth error)."""
+    s = str(exc_low or "").lower()
+    return any(
+        tok in s
+        for tok in (
+            "getaddrinfo failed",
+            "errno 11001",
+            "errno 11002",
+            "errno 10051",
+            "errno 10065",
+            "name or service not known",
+            "network is unreachable",
+            "temporary failure in name resolution",
+            "no route to host",
+        )
+    )
+
+
+def _offline_net_reachable(timeout: float = 0.8) -> bool:
+    import socket as _sock
+    try:
+        with _sock.create_connection(("generativelanguage.googleapis.com", 443), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+async def _run_offline_session_async(mic_queue, mic_muted=lambda: False, on_reply=None) -> bool:
+    """Stay cleanly in offline mode (typed only) until Gemini Live becomes reachable again."""
+    global _LIVE_CONNECTED, _LIVE_OFFLINE
+    _LIVE_CONNECTED = False
+    _LIVE_OFFLINE = True
+    try:
+        try:
+            import offline_commands as _off_mod
+        except Exception as exc:
+            print(f"[OFFLINE] offline_commands unavailable: {exc}", flush=True)
+            await asyncio.sleep(2.0)
+            return False
+
+        def _off_status(msg: str, persist: bool = False, **_kw) -> None:
+            print(msg, flush=True)
+            if callable(on_reply) and msg:
+                try:
+                    on_reply(msg, True)
+                except Exception:
+                    pass
+
+        _off_status("[OFFLINE] No internet — offline mode active (typing only). Waiting to reconnect...")
+        last_net_check = 0.0
+        while not APP_EXIT.is_set():
+            # Discard stale mic audio while offline so the queue is clean on reconnect.
+            while not mic_queue.empty():
+                try:
+                    mic_queue.get_nowait()
+                except Exception:
+                    break
+            for txt_off in _drain_user_text():
+                clean_off = " ".join(str(txt_off or "").split())
+                if not clean_off:
+                    continue
+                print(f"[OFFLINE CHAT] {clean_off}", flush=True)
+                await asyncio.to_thread(
+                    _off_mod.handle_offline_command,
+                    clean_off,
+                    run_tool_fn=_offline_run_tool_adapter,
+                    status_cb=_off_status,
+                )
+            now_m = time.monotonic()
+            if (now_m - last_net_check) >= 2.0:
+                last_net_check = now_m
+                if await asyncio.to_thread(_offline_net_reachable, 0.8):
+                    _off_status("[OFFLINE] Internet restored — reconnecting to Gemini Live...")
+                    return True
+            await asyncio.sleep(0.08)
+        return False
+    finally:
+        _LIVE_OFFLINE = False
+
+
+def _run_offline_fallback_until_online(wait_seconds: float) -> None:
+    """Sync helper kept for simple callers/tests."""
+    try:
+        import offline_commands as _off_mod
+    except Exception:
+        time.sleep(wait_seconds)
+        return
+    if _offline_net_reachable(0.8):
+        time.sleep(wait_seconds)
+        return
+    dl = time.monotonic() + max(0.8, float(wait_seconds))
+    while not APP_EXIT.is_set() and time.monotonic() < dl:
+        for txt_off in _drain_user_text():
+            print(f"[OFFLINE CHAT] {txt_off}", flush=True)
+            _off_mod.handle_offline_command(
+                txt_off,
+                run_tool_fn=_offline_run_tool_adapter,
+                status_cb=lambda m, **_kw: print(m, flush=True),
+            )
+        time.sleep(0.15)
+
+
+_DEFERRED_SERVICES_LOCK = threading.Lock()
+_DEFERRED_SERVICES_STARTED = False
+_DEFERRED_BOOT_ENABLED = False
+_DEFERRED_DB_PATH = None
+_DEFERRED_START_IDX = False
+
+
+def _start_index_and_bg_helpers() -> None:
+    """Start heavy file index, watcher, embeddings, clipboard monitor, and optional routines."""
+    if not file_index.INDEX.is_enabled():
+        file_index.INDEX.enable(
+            db_path=_DEFERRED_DB_PATH,
+            allowed_folders=state_store.STATE.get_allowed_folders(),
+            on_folders_change=state_store.STATE.set_allowed_folders,
+        )
+
+    def _index_ocr_image(img) -> str | None:
+        lines = _ocr_extract_lines(img=img, timeout=4.0)
+        if not lines and not _OCR_READY:
+            return None
+        return "\n".join(str(ln.get("t") or "").strip() for ln in lines if str(ln.get("t") or "").strip())
+
+    file_index.INDEX.set_ocr_fn(_index_ocr_image)
+    file_index.INDEX.set_embedding_keys_fn(load_gemini_keys)
+    file_index.INDEX.start_watcher()
+    file_index.INDEX.scan_async()
+    file_index.INDEX.index_embeddings_async(max_items=60)
+    clip_hist.HISTORY.enable()
+    clip_hist.HISTORY.start_monitor()
+
+    def _on_rem(rem: dict):
+        _emit_watch_notice(f"Reminder: {rem.get('text', '')}")
+
+    def _run_routine(rt: dict):
+        msgs: list[str] = [f"Routine '{rt.get('name', '')}'"]
+        for st in (rt.get("steps") or []):
+            verb, _, arg = str(st).partition(":")
+            v, a = verb.strip().lower(), arg.strip()
+            if v == "open_app" and a:
+                _dispatch_tool("open_app", {"name": a})
+                msgs.append(f"opened {a}")
+            elif v == "notify" and a:
+                msgs.append(a)
+            elif v == "summarize_notifications":
+                msgs.append(analyze_notifications_now(limit=10, only_important=True).get("summary", ""))
+            elif v == "system_status":
+                st_d = sys_ctrl.get_system_status()
+                msgs.append(f"battery {st_d.get('battery_percent')}%, RAM {st_d.get('ram_percent')}%")
+            elif v == "apply_layout" and a:
+                sys_ctrl.window_layout("apply", a)
+                msgs.append(f"applied layout {a}")
+        _emit_watch_notice(" | ".join(m for m in msgs if m))
+
+    if os.getenv("JARVIS_ENABLE_ROUTINES", "0").strip() == "1":
+        routines.SCHEDULER.enable()
+        routines.SCHEDULER.set_callbacks(on_reminder=_on_rem, on_routine=_run_routine)
+        routines.SCHEDULER.start()
+
+
+def _start_deferred_services_once(on_reply=None, delay_s: float = 0.15) -> bool:
+    """Start non-essential services in the background after mic listening/Live connect begins."""
+    global _DEFERRED_SERVICES_STARTED
+    with _DEFERRED_SERVICES_LOCK:
+        if _DEFERRED_SERVICES_STARTED:
+            return False
+        _DEFERRED_SERVICES_STARTED = True
+
+    def _boot():
+        if delay_s > 0:
+            APP_EXIT.wait(delay_s)
+        if APP_EXIT.is_set():
+            return
+        if EXT_BRIDGE.start():
+            print(f"[EXT] Listening on ws://127.0.0.1:{EXT_BRIDGE.port} for Jarvis DOM Bridge extension.", flush=True)
+            print(f"[EXT] Pairing token file: {EXT_BRIDGE.token_path} (paste once into Jarvis DOM Bridge popup).", flush=True)
+        if _DEFERRED_START_IDX:
+            try:
+                _start_index_and_bg_helpers()
+            except Exception as exc:
+                print(f"[BOOT] Background index/services warning: {exc}", flush=True)
+        if os.getenv("JARVIS_AUTO_MONITOR", "1").strip() != "0" and state_store.STATE.is_enabled():
+            mp = state_store.STATE.get_monitor_prefs()
+            if mp.get("enabled", True):
+                SCREEN_MONITOR.start(
+                    sys.modules[__name__],
+                    auto_skip_ads=mp["auto_skip_ads"],
+                    skip_intros=mp["skip_intros"],
+                    auto_dismiss_popups=mp["auto_dismiss_popups"],
+                    proactive_alerts=mp["proactive_alerts"],
+                    poll_seconds=0.6,
+                )
+                print("[MONITOR] Continuous background monitoring ACTIVE (restored saved settings).", flush=True)
+            else:
+                print("[MONITOR] Continuous background monitoring is turned OFF (saved preference).", flush=True)
+        try:
+            import screen_recall as _sr_mod
+            _sr_mod.start_recorder(app_exit_event=APP_EXIT)
+        except Exception:
+            pass
+
+        def _reminder_poll_loop() -> None:
+            try:
+                import reminders as _rem_mod
+            except Exception:
+                return
+            while not APP_EXIT.is_set():
+                try:
+                    for due_r in (_rem_mod.pop_due_reminders() or []):
+                        msg_r = f"[REMINDER] {due_r.get('task', '')}"
+                        if due_r.get("missed_by"):
+                            msg_r += f" (overdue by {due_r['missed_by']})"
+                        print(msg_r, flush=True)
+                        if callable(on_reply):
+                            try:
+                                on_reply(msg_r, True)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                APP_EXIT.wait(1.5)
+
+        threading.Thread(target=_reminder_poll_loop, name="ReminderPoller", daemon=True).start()
+        if not _OCR_READY:
+            threading.Thread(target=_ensure_ocr_worker, daemon=True).start()
+        threading.Thread(target=prewarm_api_connections, daemon=True).start()
+        threading.Thread(target=_get_start_apps, daemon=True).start()
+
+    threading.Thread(target=_boot, name="DeferredServices", daemon=True).start()
+    return True
+
+
+def init_persistent_state(path=None, start_file_index: bool | None = None, defer_services: bool = False) -> dict:
     """Enable disk persistence and restore rules, routes, watch memory, and allowed file index folders."""
+    global _DEFERRED_DB_PATH, _DEFERRED_START_IDX, _DEFERRED_BOOT_ENABLED
     snap = state_store.STATE.enable(path=path)
     SCREEN_MONITOR.set_on_rules_change(state_store.STATE.set_monitor_rules)
     nav.set_route_change_callback(state_store.STATE.set_routes)
     loaded_rules = SCREEN_MONITOR.load_rules(snap.get("monitor_rules") or [])
     nav.load_routes(snap.get("routes") or [])
+    saved_rt = state_store.STATE.get_runtime_prefs()
+    if saved_rt.get("operating_mode"):
+        modes_mod.set_mode(saved_rt["operating_mode"])
+    def _sync_ext_prefs():
+        try:
+            mp_s = state_store.STATE.get_monitor_prefs()
+            if mp_s.get("auto_next_reels"):
+                EXT_BRIDGE.set_auto_next(True)
+        except Exception:
+            pass
+    EXT_BRIDGE.set_on_connect(_sync_ext_prefs)
     with _WATCH_LOCK:
         _WATCH_MEMORY.clear()
         _WATCH_MEMORY.update(state_store.STATE.get_watch_memory())
     p = state_store.STATE.path()
     db_path = pathlib.Path(p).with_name("file_index.db") if p is not None else None
-    file_index.INDEX.enable(
-        db_path=db_path,
-        allowed_folders=state_store.STATE.get_allowed_folders(),
-        on_folders_change=state_store.STATE.set_allowed_folders,
-    )
     should_start_idx = (path is None) if start_file_index is None else bool(start_file_index)
-    if should_start_idx:
-        def _index_ocr_image(img) -> str | None:
-            lines = _ocr_extract_lines(img=img, timeout=4.0)
-            if not lines and not _OCR_READY:
-                return None
-            return "\n".join(str(ln.get("t") or "").strip() for ln in lines if str(ln.get("t") or "").strip())
-
-        file_index.INDEX.set_ocr_fn(_index_ocr_image)
-        file_index.INDEX.start_watcher()
-        file_index.INDEX.scan_async()
-        clip_hist.HISTORY.enable()
-        clip_hist.HISTORY.start_monitor()
-        def _on_rem(rem: dict):
-            _emit_watch_notice(f"Reminder: {rem.get('text', '')}")
-        def _run_routine(rt: dict):
-            msgs: list[str] = [f"Routine '{rt.get('name', '')}'"]
-            for st in (rt.get("steps") or []):
-                verb, _, arg = str(st).partition(":")
-                v = verb.strip().lower()
-                a = arg.strip()
-                if v == "open_app" and a:
-                    _dispatch_tool("open_app", {"name": a})
-                    msgs.append(f"opened {a}")
-                elif v == "notify" and a:
-                    msgs.append(a)
-                elif v == "summarize_notifications":
-                    msgs.append(analyze_notifications_now(limit=10, only_important=True).get("summary", ""))
-                elif v == "system_status":
-                    st_d = sys_ctrl.get_system_status()
-                    msgs.append(f"battery {st_d.get('battery_percent')}%, RAM {st_d.get('ram_percent')}%")
-                elif v == "apply_layout" and a:
-                    sys_ctrl.window_layout("apply", a)
-                    msgs.append(f"applied layout {a}")
-            _emit_watch_notice(" | ".join(m for m in msgs if m))
-        if os.getenv("JARVIS_ENABLE_ROUTINES", "0").strip() == "1":
-            routines.SCHEDULER.enable()
-            routines.SCHEDULER.set_callbacks(on_reminder=_on_rem, on_routine=_run_routine)
-            routines.SCHEDULER.start()
+    _DEFERRED_DB_PATH = db_path
+    _DEFERRED_START_IDX = should_start_idx
+    _DEFERRED_BOOT_ENABLED = bool(defer_services)
+    if not defer_services:
+        file_index.INDEX.enable(
+            db_path=db_path,
+            allowed_folders=state_store.STATE.get_allowed_folders(),
+            on_folders_change=state_store.STATE.set_allowed_folders,
+        )
+        if should_start_idx:
+            _start_index_and_bg_helpers()
+    folder_n = len(state_store.STATE.get_allowed_folders() or []) if defer_services else len(file_index.INDEX.get_allowed_folders() or [])
     print(
         f"[STATE] Restored from {p} "
         f"(style={len(snap.get('style_profile') or {})}, prefs={len(snap.get('memories') or [])}, "
         f"last_24h={len(snap.get('recent_activity') or [])}, rules={loaded_rules}, "
-        f"routes={len(snap.get('routes') or [])}, file_folders={len(file_index.INDEX.get_allowed_folders())}).",
+        f"routes={len(snap.get('routes') or [])}, file_folders={folder_n}).",
         flush=True,
     )
     return snap
 
 
 if __name__ == "__main__":
+    # Register __main__ as 'desktop_jarvis' so `import desktop_jarvis` in overlay.py,
+    # jarvis_settings_ui.py, etc. shares the EXACT same module state (EXT_BRIDGE,
+    # GOAL_CANCEL, _ACTIVE_CANCEL_HOOK, modes_mod, SCREEN_MONITOR) instead of loading a
+    # second uninitialized copy.
+    sys.modules["desktop_jarvis"] = sys.modules[__name__]
     parser = argparse.ArgumentParser(description="Desktop Jarvis Gemini Live voice assistant")
     parser.add_argument("--live-screen", action="store_true", default=True, help="Continuously stream screen frames to Gemini Live (default on)")
     parser.add_argument("--fps", type=float, default=0.5, help="Screen stream rate in FPS (0.1 to 2.0, default 0.5)")
@@ -13221,32 +9403,43 @@ if __name__ == "__main__":
     cli_args = parser.parse_args()
     if not jarvis_config.ensure_api_keys(force=cli_args.setup, inline_key=GEMINI_API_KEY):
         sys.exit(0)
-    init_persistent_state()
-    threading.Thread(target=_ensure_ocr_worker, daemon=True).start()
-    if EXT_BRIDGE.start():
-        print(f"[EXT] Listening on ws://127.0.0.1:{EXT_BRIDGE.port} for Jarvis DOM Bridge extension.", flush=True)
-    if os.getenv("JARVIS_AUTO_MONITOR", "1").strip() != "0":
-        mp = state_store.STATE.get_monitor_prefs()
-        if mp.get("enabled", True):
-            SCREEN_MONITOR.start(
-                sys.modules[__name__],
-                auto_skip_ads=mp["auto_skip_ads"],
-                skip_intros=mp["skip_intros"],
-                auto_dismiss_popups=mp["auto_dismiss_popups"],
-                proactive_alerts=mp["proactive_alerts"],
-                poll_seconds=0.6,
-            )
-            print("[MONITOR] Continuous background monitoring ACTIVE (restored saved settings).", flush=True)
-        else:
-            print("[MONITOR] Continuous background monitoring is turned OFF (saved preference).", flush=True)
+    init_persistent_state(defer_services=True)
     ui = None
+    kill_switch = None
+    hotkeys = None
     try:
         from overlay import Overlay, Session, run_session
+        import jarvis_hotkeys
 
         ui = Overlay(cli_args, Session, run_session)
+
+        def _on_double_esc():
+            emergency_stop("Double-tap Esc")
+            if ui is not None:
+                def _ui_clear():
+                    bar = getattr(ui, "_input_bar", None)
+                    if bar is not None and bar.is_open():
+                        bar.close()
+                try:
+                    ui.root.after(0, _ui_clear)
+                except Exception:
+                    pass
+
+        kill_switch = jarvis_hotkeys.DoubleEscKillSwitch(_on_double_esc)
+        kill_switch.start()
+        hotkeys = jarvis_hotkeys.GlobalHotkeyManager(
+            on_toggle_mic=lambda: ui.root.after(0, lambda: ui._activate_zone("mic")),
+            on_summon_input=lambda: ui.root.after(0, ui._toggle_input_bar),
+            on_toggle_pause=lambda: ui.root.after(0, ui.toggle_pause),
+        )
+        hotkeys.start()
         ui.start()
         ui.run()
     except KeyboardInterrupt:
+        if kill_switch is not None:
+            kill_switch.stop()
+        if hotkeys is not None:
+            hotkeys.stop()
         APP_EXIT.set()
         SCREEN_MONITOR.stop()
         EXT_BRIDGE.stop()
@@ -13262,3 +9455,8 @@ if __name__ == "__main__":
                 worker.join(timeout=1.5)
         print("\nBye!")
         sys.exit(0)
+    finally:
+        if kill_switch is not None:
+            kill_switch.stop()
+        if hotkeys is not None:
+            hotkeys.stop()

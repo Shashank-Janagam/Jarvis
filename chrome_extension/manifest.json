@@ -8,7 +8,9 @@
     "tabs",
     "scripting",
     "alarms",
-    "storage"
+    "storage",
+    "debugger",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "http://*/*",

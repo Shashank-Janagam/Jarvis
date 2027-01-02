@@ -298,8 +298,10 @@ class ChatWatchFixesTests(unittest.TestCase):
             with patch.object(dj, "file_index") as mod_fi, \
                  patch.object(dj, "_is_chat_window_active", return_value=True), \
                  patch.object(dj, "_verify_chat_header_matches", return_value=(True, "Contact info Saiteja")), \
-                 patch.object(dj, "_screen_thumb", side_effect=[1, 2]), \
-                 patch.object(dj, "_thumb_changed", return_value=True), \
+                 patch.object(dj, "_find_wa_green_send_button", return_value=None), \
+                 patch.object(dj, "_inspect_chat_preview_ui", return_value=(False, None)), \
+                 patch.object(dj, "_screen_thumb", side_effect=[1, 2, 2, 2, 3]), \
+                 patch.object(dj, "_thumb_changed", side_effect=lambda a, b: a != b), \
                  patch.object(dj.file_dlg, "run_clipboard_action", autospec=True, return_value={"ok": True}) as mock_paste, \
                  patch.object(dj.pyautogui, "press") as mock_press, \
                  patch.object(dj, "_type_unicode_text") as mock_type:
@@ -670,7 +672,7 @@ class ChatWatchFixesTests(unittest.TestCase):
              patch.object(dj.pyautogui, "click") as clk, \
              patch.object(dj.time, "sleep"):
             self.assertTrue(dj._focus_chat_input())
-        m_to.assert_called_once_with(1200, 990, duration=0.03)
+        m_to.assert_called_once_with(1200, 990, duration=0.02)
         clk.assert_called_once_with(1200, 990)
 
         # Layer 4: WhatsApp fallback clicks bottom-right composer; non-chat windows return False safely.
@@ -765,6 +767,304 @@ class ChatWatchFixesTests(unittest.TestCase):
             plan2 = dj._fast_plan_watch_reply("Saiteja", "send docs", "", [], "")
         self.assertEqual(plan2["action"], "send_file")
         self.assertEqual(plan2["file_query"], "Stockifu_Documentation.pdf")
+
+    def test_attachment_send_label_filter_accepts_send_and_rejects_chat_controls(self):
+        for good in ("Send", "send", "Send 1 file", "Send PDF", "Send document", "Send to Mummy"):
+            self.assertTrue(dj._is_attachment_send_label(good), good)
+        for bad in ("", "Send a message", "Send voice message", "Send audio", "Send sticker", "Send location", "Sending..."):
+            self.assertFalse(dj._is_attachment_send_label(bad), bad)
+
+    def test_find_wa_green_send_button_detects_circle_and_ignores_empty_chat(self):
+        import numpy as np
+        from PIL import Image
+
+        arr = np.full((1000, 1600, 3), (22, 23, 23), dtype=np.uint8)
+        empty_img = Image.fromarray(arr)
+        with patch.object(dj, "_active_window_box", return_value=(0, 0, 1600, 1000)), \
+             patch.object(dj.ImageGrab, "grab", return_value=empty_img):
+            self.assertIsNone(dj._find_wa_green_send_button(1600, 1000))
+
+        # Draw a bright-green WhatsApp circular Send button near (0.963, 0.950).
+        yy, xx = np.ogrid[:1000, :1600]
+        circle = (xx - 1540) ** 2 + (yy - 950) ** 2 <= 36 ** 2
+        arr[circle] = (106, 189, 109)
+        crop_img = Image.fromarray(arr[820:, 1360:])
+        with patch.object(dj, "_active_window_box", return_value=(0, 0, 1600, 1000)), \
+             patch.object(dj.ImageGrab, "grab", return_value=crop_img):
+            pt = dj._find_wa_green_send_button(1600, 1000)
+        self.assertIsNotNone(pt)
+        self.assertAlmostEqual(pt[0], 1540, delta=4)
+        self.assertAlmostEqual(pt[1], 950, delta=4)
+
+    def test_send_chat_file_reply_clicks_green_send_even_when_pdf_render_changes_thumb(self):
+        import pathlib
+        import tempfile
+        import jarvis_file_index as fi
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            pdf = root / "Infosys resume.pdf"
+            pdf.write_bytes(b"%PDF-1.4 resume")
+            idx = fi.FileIndex()
+            idx.enable(db_path=root / "idx.db", allowed_folders=[str(root)])
+            idx.scan()
+
+            clicked = []
+            green_open = [False]
+
+            def fake_paste(**kw):
+                green_open[0] = True
+                return {"ok": True}
+
+            def fake_click(x, y):
+                clicked.append((x, y))
+                green_open[0] = False
+
+            thumbs = iter([10, 20, 20, 25, 30, 30, 40])
+            with patch.object(dj, "file_index") as mod_fi, \
+                 patch.object(dj, "_is_chat_window_active", return_value=True), \
+                 patch.object(dj, "_verify_chat_header_matches", return_value=(True, "Contact info Mummy")), \
+                 patch.object(dj, "_focus_chat_input", return_value=True), \
+                 patch.object(dj, "_screen_thumb", side_effect=lambda: next(thumbs, 40)), \
+                 patch.object(dj, "_thumb_changed", side_effect=lambda a, b: a != b), \
+                 patch.object(dj, "_inspect_chat_preview_ui", return_value=(False, None)), \
+                 patch.object(dj, "_find_wa_green_send_button", side_effect=lambda sw, sh: (1540, 950) if green_open[0] else None), \
+                 patch.object(dj.file_dlg, "run_clipboard_action", side_effect=fake_paste), \
+                 patch.object(dj.pyautogui, "size", return_value=(1600, 1000)), \
+                 patch.object(dj.pyautogui, "press") as mock_press, \
+                 patch.object(dj.pyautogui, "moveTo"), \
+                 patch.object(dj.pyautogui, "click", side_effect=fake_click), \
+                 patch.object(dj.time, "sleep"):
+                mod_fi.INDEX = idx
+                ok, info = dj._send_chat_file_reply("Infosys resume", "Mummy", file_types="pdf")
+
+            self.assertTrue(ok, info)
+            self.assertEqual(info, "Infosys resume.pdf")
+            mock_press.assert_called_once_with("enter")
+            self.assertEqual(clicked, [(1540, 950)])
+
+    def test_send_chat_file_reply_returns_false_when_preview_stays_open(self):
+        import pathlib
+        import tempfile
+        import jarvis_file_index as fi
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            pdf = root / "Infosys resume.pdf"
+            pdf.write_bytes(b"%PDF-1.4 resume")
+            idx = fi.FileIndex()
+            idx.enable(db_path=root / "idx.db", allowed_folders=[str(root)])
+            idx.scan()
+
+            thumbs = iter([10, 20, 20, 20])
+            with patch.object(dj, "file_index") as mod_fi, \
+                 patch.object(dj, "_is_chat_window_active", return_value=True), \
+                 patch.object(dj, "_verify_chat_header_matches", return_value=(True, "Contact info Mummy")), \
+                 patch.object(dj, "_focus_chat_input", return_value=True), \
+                 patch.object(dj, "_screen_thumb", side_effect=lambda: next(thumbs, 20)), \
+                 patch.object(dj, "_thumb_changed", side_effect=lambda a, b: a != b), \
+                 patch.object(dj, "_inspect_chat_preview_ui", return_value=(True, (1540, 950))), \
+                 patch.object(dj, "_find_wa_green_send_button", return_value=None), \
+                 patch.object(dj.file_dlg, "run_clipboard_action", return_value={"ok": True}), \
+                 patch.object(dj.pyautogui, "size", return_value=(1600, 1000)), \
+                 patch.object(dj.pyautogui, "press"), \
+                 patch.object(dj.pyautogui, "moveTo"), \
+                 patch.object(dj.pyautogui, "click") as mock_click, \
+                 patch.object(dj.time, "sleep"):
+                mod_fi.INDEX = idx
+                ok, info = dj._send_chat_file_reply("Infosys resume", "Mummy", file_types="pdf")
+
+            self.assertFalse(ok)
+            self.assertEqual(info, "send_button_unconfirmed:Infosys resume.pdf")
+            self.assertGreaterEqual(mock_click.call_count, 1)
+
+    def test_share_file_verified_clicks_send_fallback_and_uses_fresh_before_send_thumb(self):
+        import pathlib
+        import tempfile
+        import jarvis_file_index as fi
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            pdf = root / "Infosys resume.pdf"
+            pdf.write_bytes(b"%PDF-1.4 resume")
+            idx = fi.FileIndex()
+            idx.enable(db_path=root / "idx.db", allowed_folders=[str(root)])
+            idx.scan()
+
+            green_open = [False]
+            captured_before = []
+
+            def fake_paste(**kw):
+                green_open[0] = True
+                return {"ok": True}
+
+            def fake_click(x, y):
+                green_open[0] = False
+
+            def fake_verify(res, delay=0.25, before_thumb=None):
+                captured_before.append(before_thumb)
+                return res, None
+
+            thumbs = iter([100, 200, 200, 250, 260, 260, 300])
+            with patch.object(dj, "file_index") as mod_fi, \
+                 patch.object(dj, "_send_chat_message_fast", return_value=({"ok": True, "app": "whatsapp"}, None)), \
+                 patch.object(dj, "_verify_chat_header_matches", return_value=(True, "Contact info Mummy")), \
+                 patch.object(dj, "_focus_chat_input", return_value=True), \
+                 patch.object(dj, "_screen_thumb", side_effect=lambda: next(thumbs, 300)), \
+                 patch.object(dj, "_thumb_changed", side_effect=lambda a, b: a != b), \
+                 patch.object(dj, "_inspect_chat_preview_ui", return_value=(False, None)), \
+                 patch.object(dj, "_find_wa_green_send_button", side_effect=lambda sw, sh: (1540, 950) if green_open[0] else None), \
+                 patch.object(dj.file_dlg, "run_clipboard_action", side_effect=fake_paste), \
+                 patch.object(dj.pyautogui, "size", return_value=(1600, 1000)), \
+                 patch.object(dj.pyautogui, "press"), \
+                 patch.object(dj.pyautogui, "moveTo"), \
+                 patch.object(dj.pyautogui, "click", side_effect=fake_click), \
+                 patch.object(dj, "_verify_after_action", side_effect=fake_verify), \
+                 patch.object(dj.time, "sleep"):
+                mod_fi.INDEX = idx
+                res, _ = dj._share_file_verified(str(pdf), "Mummy", send=True)
+
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["shared"])
+            self.assertEqual(res["send_via"], "send_button")
+            # Fresh pre-send thumb (250), NOT pre-paste thumb (100).
+            self.assertEqual(captured_before, [250])
+
+            # If modal never closes, _share_file_verified must NOT report ok=True / shared=True.
+            green_open[0] = False
+            thumbs2 = iter([100, 200, 200, 250])
+            with patch.object(dj, "file_index") as mod_fi, \
+                 patch.object(dj, "_send_chat_message_fast", return_value=({"ok": True, "app": "whatsapp"}, None)), \
+                 patch.object(dj, "_verify_chat_header_matches", return_value=(True, "Contact info Mummy")), \
+                 patch.object(dj, "_focus_chat_input", return_value=True), \
+                 patch.object(dj, "_screen_thumb", side_effect=lambda: next(thumbs2, 250)), \
+                 patch.object(dj, "_thumb_changed", side_effect=lambda a, b: a != b), \
+                 patch.object(dj, "_inspect_chat_preview_ui", return_value=(False, None)), \
+                 patch.object(dj, "_find_wa_green_send_button", side_effect=lambda sw, sh: (1540, 950) if green_open[0] else None), \
+                 patch.object(dj.file_dlg, "run_clipboard_action", side_effect=fake_paste), \
+                 patch.object(dj.pyautogui, "size", return_value=(1600, 1000)), \
+                 patch.object(dj.pyautogui, "press"), \
+                 patch.object(dj.pyautogui, "moveTo"), \
+                 patch.object(dj.pyautogui, "click"), \
+                 patch.object(dj, "_verify_after_action", side_effect=fake_verify), \
+                 patch.object(dj.time, "sleep"):
+                mod_fi.INDEX = idx
+                res2, _ = dj._share_file_verified(str(pdf), "Mummy", send=True)
+
+            self.assertFalse(res2["ok"])
+            self.assertFalse(res2["shared"])
+            self.assertTrue(res2["preview_still_open"])
+
+    def test_verify_chat_header_cached_fast_path_skips_slow_walk_and_ocr(self):
+        # Match via cached header blob -> never calls _collect_ui_elements or OCR.
+        with patch.object(dj, "_find_chat_header_blob_cached", return_value=["Contact info Saiteja", "Video call"]), \
+             patch.object(dj, "_collect_ui_elements", side_effect=AssertionError("Should use cached header")), \
+             patch.object(dj, "_ocr_extract_lines", side_effect=AssertionError("Should not run OCR")):
+            ok, hdr = dj._verify_chat_header_matches("Sai Teja", 2880, 1800)
+        self.assertTrue(ok)
+        self.assertIn("Contact info Saiteja", hdr)
+
+        # Definitive mismatch ('Contact info Mummy' open while targeting 'Sai Teja') -> skips slow walk & OCR.
+        with patch.object(dj, "_find_chat_header_blob_cached", return_value=["Contact info Mummy", "Video call"]), \
+             patch.object(dj, "_collect_ui_elements", side_effect=AssertionError("Should skip slow walk on mismatch")), \
+             patch.object(dj, "_ocr_extract_lines", side_effect=AssertionError("Should skip OCR on mismatch")):
+            ok2, hdr2 = dj._verify_chat_header_matches("Sai Teja", 2880, 1800)
+        self.assertFalse(ok2)
+        self.assertIn("Contact info Mummy", hdr2)
+
+    def test_pick_unique_chat_candidate_uses_cached_sidebar_fast_path(self):
+        rows = [{"name": "Saiteja", "type": "Text", "cx": 350, "cy": 602}]
+        with patch.object(dj, "_find_chat_sidebar_cached", return_value=rows), \
+             patch.object(dj, "_find_ui_elements_by_name", side_effect=AssertionError("Should not run slow name walk")), \
+             patch.object(dj, "_collect_ui_elements", side_effect=AssertionError("Should not run full UI walk")), \
+             patch.object(dj, "_ocr_extract_lines", side_effect=AssertionError("Should not run sidebar OCR")):
+            row, cands = dj._pick_unique_chat_candidate("Sai Teja", 2880, 1800)
+        self.assertIsNotNone(row)
+        self.assertEqual((row["cx"], row["cy"]), (350, 602))
+        self.assertEqual(len(cands), 1)
+
+        unread_rows = [
+            {"name": "1 unread message Saiteja 21:23 em ledhu", "type": "DataItem", "cx": 499, "cy": 474},
+            {"name": "Krishna Venkat Sai 11:45 Infosys resume.pdf", "type": "DataItem", "cx": 499, "cy": 1386},
+        ]
+        with patch.object(dj, "_find_chat_sidebar_cached", return_value=unread_rows), \
+             patch.object(dj, "_find_ui_elements_by_name", side_effect=AssertionError("Should match unread row directly")), \
+             patch.object(dj, "_collect_ui_elements", side_effect=AssertionError("Should not run full UI walk")), \
+             patch.object(dj, "_ocr_extract_lines", side_effect=AssertionError("Should not run sidebar OCR")):
+            row2, _ = dj._pick_unique_chat_candidate("Sai Teja", 2880, 1800)
+        self.assertIsNotNone(row2)
+        self.assertEqual((row2["cx"], row2["cy"]), (499, 474))
+
+    def test_placeholder_firewall_and_google_search_grounding_in_watch_chat(self):
+        # Blocks @[your_username] and template placeholders, allows normal messages.
+        for bad in (
+            "It's @[your_username], sending it to you now!",
+            "Here is my email: <your_email>",
+            "Check [insert link] later",
+            "Reach me at user@example.com",
+            "Handle: your_username",
+        ):
+            self.assertTrue(dj._contains_unknown_placeholder(bad), bad)
+        for good in (
+            "Haan amma, intlo ne unna!",
+            "Today's weather in Hyderabad is 28°C.",
+            "Option [1] looks better.",
+            "Sent the resume PDF.",
+        ):
+            self.assertFalse(dj._contains_unknown_placeholder(good), good)
+
+        # Private queries MUST never be sent to Google Search grounding.
+        with patch.object(dj, "_post_fast_json_raw", side_effect=AssertionError("Must not search private info")):
+            self.assertEqual(dj._search_public_info_for_chat("what is my username"), "")
+            self.assertEqual(dj._search_public_info_for_chat("my otp code"), "")
+
+        # _generate_fast_chat_reply resolves SEARCH: once via Google Search grounding and composes the final reply.
+        seen_calls = []
+
+        def fake_fast(url, payload_builder, model_name, timeout=3.5):
+            seen_calls.append(model_name)
+            if len(seen_calls) == 1:
+                return {"candidates": [{"content": {"parts": [{"text": "SEARCH:weather in Hyderabad today"}]}}]}
+            return {"candidates": [{"content": {"parts": [{"text": "Amma, Hyderabad lo 28C undi, light hazy sunshine."}]}}]}
+
+        with patch.object(dj, "load_gemini_keys", return_value=["k1"]), \
+             patch.object(dj, "_safe_saved_user_facts", return_value=[]), \
+             patch.object(dj, "_post_fast_with_thinking_fallback", side_effect=fake_fast), \
+             patch.object(dj, "_search_public_info_for_chat", return_value="Hyderabad weather is 28C hazy sunshine.") as mock_srch:
+            ans = dj._generate_fast_chat_reply("Mummy", "Reply in Tenglish", "Weather ela undi?", [], [])
+        mock_srch.assert_called_once_with("weather in Hyderabad today")
+        self.assertEqual(ans, "Amma, Hyderabad lo 28C undi, light hazy sunshine.")
+
+        # _fast_plan_watch_reply converts UNKNOWN: or @[your_username] into needs_user_info (never sends!).
+        fake_st = {"header_contact": "Mummy", "messages": [{"text": "Send your insta username", "is_out": False, "sender": "", "cy": 800}]}
+        with patch.object(dj, "_read_whatsapp_structured_state", return_value=fake_st), \
+             patch.object(dj, "_generate_fast_chat_reply", return_value="It's @[your_username], sending it to you now!"):
+            plan = dj._fast_plan_watch_reply("Mummy", "Reply in Tenglish", "", [], "")
+        self.assertEqual(plan["action"], "needs_user_info")
+
+        # Hard firewall inside _watch_chat_worker blocks even a vision-mode placeholder reply.
+        notices = []
+        stop_ev = threading.Event()
+        with dj._WATCH_LOCK:
+            dj._WATCH_GEN += 1
+            my_gen = dj._WATCH_GEN
+        dj.WATCH_ACTIVE.set()
+        try:
+            with patch.object(dj, "_is_chat_window_active", return_value=True), \
+                 patch.object(dj, "_verify_chat_header_matches", return_value=(True, "Contact info Mummy")), \
+                 patch.object(dj, "_collect_notification_events", return_value=[]), \
+                 patch.object(dj, "_collect_chat_thread_lines", return_value=["What is your handle?"]), \
+                 patch.object(dj, "_chat_thread_thumb", return_value=None), \
+                 patch.object(dj, "capture_screen_jpeg_b64", return_value="img"), \
+                 patch.object(dj, "_fast_plan_watch_reply", return_value=None), \
+                 patch.object(dj, "_plan_chat_reply", return_value={"action": "reply", "incoming_message": "What is your handle?", "reply_text": "It's @[your_username], sending it to you now!"}), \
+                 patch.object(dj, "_send_chat_reply", side_effect=AssertionError("MUST NOT send placeholder reply!")), \
+                 patch.object(dj, "_emit_watch_notice", side_effect=lambda m: (notices.append(m), stop_ev.set() if "Blocked" in m else None)), \
+                 patch.object(dj, "_sleep_cancelable", side_effect=lambda *a, **kw: stop_ev.is_set()):
+                dj._watch_chat_worker("Mummy", "Reply casually", max_replies=0, max_minutes=1, poll_seconds=0.8, stop_event=stop_ev, my_gen=my_gen)
+        finally:
+            dj.WATCH_ACTIVE.clear()
+        self.assertTrue(any("Blocked sending unknown/placeholder" in n for n in notices), notices)
 
 
 if __name__ == "__main__":
