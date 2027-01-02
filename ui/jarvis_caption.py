@@ -280,7 +280,7 @@ class ReplyLayout:
         self.anchor = anchor
         self.space = None
         self.ready = False
-        self.deadline = time.monotonic() + .18
+        self.deadline = time.monotonic() + .06
         self.last = self.key = None
         self._locked_pos = None
         self._locked_scale = 1.0

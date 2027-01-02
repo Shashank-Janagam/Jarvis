@@ -1716,10 +1716,13 @@ class Overlay:
         pending = (self._cap_layout and not self._cap_layout.ready
                    and now < self._cap_layout.deadline)
         if not pending and self._cap_text and self._cap_reveal_px < self._cap_total_px:
+            # Smooth feathered wipe tuned ~4x faster than before so replies glide in without dragging.
             gap = max(0.0, self._cap_total_px - self._cap_reveal_px)
-            min_vel = 360.0 if self._cap_done else 240.0
-            target_vel = min(1400.0, max(min_vel, gap * 4.8))
-            accel = 16.0 if target_vel > self._cap_reveal_vel else 12.0
+            min_vel = 1150.0 if self._cap_done else 900.0
+            target_vel = min(4800.0, max(min_vel, gap * 16.0))
+            if self._cap_reveal_px == 0.0 and self._cap_reveal_vel == 0.0:
+                self._cap_reveal_vel = min_vel
+            accel = 28.0 if target_vel > self._cap_reveal_vel else 18.0
             self._cap_reveal_vel += (target_vel - self._cap_reveal_vel) * (1.0 - math.exp(-accel * dt))
             self._cap_reveal_px = min(self._cap_total_px, self._cap_reveal_px + self._cap_reveal_vel * dt)
             if self._cap_total_px - self._cap_reveal_px < 0.5:
@@ -1732,7 +1735,7 @@ class Overlay:
 
         cap_target = 1.0 if (self._cap_text and now < self._cap_hide_at and not self.closing) else 0.0
         if not pending and self._cap_alpha != cap_target:
-            rate = 20.0 if cap_target > self._cap_alpha else 10.0
+            rate = 24.0 if cap_target > self._cap_alpha else 10.0
             self._cap_alpha += (cap_target - self._cap_alpha) * (1.0 - math.exp(-rate * dt))
             if abs(cap_target - self._cap_alpha) < 0.015:
                 self._cap_alpha = cap_target

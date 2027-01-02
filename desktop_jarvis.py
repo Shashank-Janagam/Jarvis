@@ -301,20 +301,23 @@ TOOLS = [
                 "name": "smart_snip",
                 "description": (
                     "Smart Region, Thumbnail & QR Auto-Cropper: captures ONLY the requested thumbnail, image, card, QR code, "
-                    "popup, chart, code block, or active window bounds (excluding taskbar/browser chrome), saves to Pictures\\Snips, "
-                    "copies to clipboard, and optionally opens (open=true) or sends to WhatsApp/another app."
+                    "modal/popup, chart, receipt, or active window bounds (excluding taskbar and browser chrome), saves to Pictures\\Snips, "
+                    "copies the cropped image and file to the clipboard, and can immediately open/view it (open=true) OR send/paste it to WhatsApp or another app. "
+                    "Whenever the user asks to crop a SPECIFIC thumbnail/image/card/item with visible text or title (e.g. 'crop the Spirit thumbnail'), "
+                    "pass target='...' and mode='thumbnail' (WITHOUT guessing box coordinates unless disambiguating duplicates). "
+                    "If smart_snip fails, NEVER click/open the video instead — report cleanly or inspect with see_screen()."
                 ),
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
-                        "mode": {"type": "STRING", "description": "'auto' (default), 'thumbnail', 'qr', 'popup', 'card', 'chart', 'code', or 'window'."},
-                        "target": {"type": "STRING", "description": "Text/title/channel name of the specific thumbnail/card/item to crop."},
-                        "box": {"type": "ARRAY", "items": {"type": "NUMBER"}, "description": "Optional [x1, y1, x2, y2] in 0..1000 screen coords."},
-                        "open": {"type": "BOOLEAN", "description": "True to open the cropped image immediately after saving."},
-                        "folder": {"type": "STRING", "description": "Optional save folder ('Pictures', 'Screenshots', 'Desktop', 'Downloads', 'Documents')."},
+                        "mode": {"type": "STRING", "description": "Crop target mode: 'auto' (default), 'thumbnail' (ONLY the image/thumbnail for target, excluding text), 'qr' (QR box), 'popup', 'card', 'chart', 'code', or 'window'."},
+                        "target": {"type": "STRING", "description": "Text/title/channel name of the specific thumbnail, card, image, or item to crop (e.g. 'Spirit', 'ANIMAL Teaser', 'MrBeast'). Required when cropping a named element."},
+                        "box": {"type": "ARRAY", "items": {"type": "NUMBER"}, "description": "Optional [left, top, right, bottom] (x1, y1, x2, y2) in 0..1000 normalized screen coordinates ONLY for visual regions with no text label or duplicate disambiguation."},
+                        "open": {"type": "BOOLEAN", "description": "Set True when the user also asked to open/view/show the cropped image immediately after cropping."},
+                        "folder": {"type": "STRING", "description": "Optional save folder: 'Pictures' (default Pictures\\Snips), 'Screenshots', 'Desktop', 'Downloads', or 'Documents'."},
                         "filename": {"type": "STRING", "description": "Optional custom PNG filename."},
-                        "copy_clipboard": {"type": "BOOLEAN", "description": "True (default) to copy cropped image to clipboard."},
-                        "destination": {"type": "STRING", "description": "Optional send destination ('whatsapp', 'active', or app name)."},
+                        "copy_clipboard": {"type": "BOOLEAN", "description": "True (default) to copy cropped image/file to clipboard."},
+                        "destination": {"type": "STRING", "description": "Optional send destination right after cropping: 'whatsapp', 'active', or another app name."},
                         "app": {"type": "STRING", "description": "Optional target app alias."},
                         "contact": {"type": "STRING", "description": "Optional recipient contact name when sending."},
                         "caption": {"type": "STRING", "description": "Optional caption."},
@@ -1127,12 +1130,13 @@ SYSTEM_INSTRUCTION = (
     "FAST WEB MODE (CDP): Whenever CDP Chrome/DOM Bridge is connected (indicated by `[CDP CONNECTED]`, or when the user asks for fast Chrome/DOM mode), run 1-6 straightforward Drive-mode web steps directly with `cdp_open`, `cdp_navigate(site=..., query=...)` / `cdp_navigate(url=...)`, `cdp_snapshot`, `cdp_click`, `cdp_type`, `cdp_select`, and `cdp_scroll` (~15-30ms DOM action, zero planner roundtrip). SPECIFIC THEATER / DATE / SEAT-MAP RULE (DRIVE MODE): (1) On showtime pages, click the requested DATE (`tomorrow` -> e.g. `SAT 02 JAN`) FIRST using `cdp_click` (or `press_hotkey(['ctrl', 'f'])` + `type_text(text='SAT 02 JAN', press_enter=True)` if scrolled away) BEFORE searching for the theater. (2) Whenever the user names a specific theater, venue, restaurant, text, or item among multiple options (e.g. `'Cineverse'`, `'AMB'`, `'Prasads'`), NEVER scroll blindly — IMMEDIATELY use **Ctrl+F search FIRST**: `press_hotkey(['ctrl', 'f'])`, then `type_text(text='<name>', press_enter=True)` to jump straight to it (check `'0/0'` vs `'1/N'` in the Find bar; if `'0/0'`, report missing immediately without scrolling!). Use `cdp_click` / `click_ui_element(name='<time>', near='<name>')` on the matching row (fallback: `cdp_scroll(target='<name>')` only if Find bar isn't available). (3) NEVER refuse `<canvas>` seat maps in Drive mode — NEVER say 'I cannot select seats' or 'interactive canvas' or tell the user to pick them manually! Call `click_screen(x, y)` directly on available seats visible in the live frame, click Pay/Proceed, select the requested QR payment option (never complete final real-money payment/OTP), and call `screenshot_and_send` when asked to send the QR code. Reserve `execute_goal(goal=...)` for Background hidden-tab execution or repeated failures. "
     "On normal Chrome, prefer direct search URLs when opening a new search (`amazon.in/s?k=...`, `youtube.com/results?search_query=...`, `flipkart.com/search?q=...`) and Azure Portal's `/` search shortcut instead of deep sidebar scrolling. "
     "AUTONOMOUS COMPLETION: Never pause mid-task to ask permission for safe intermediate steps (clicking seats, Accept, Skip, Pay/Proceed to reach the QR screen, or Scan QR code). Call `see_screen` if live-screen is paused on a payment summary page so you can read the QR option, and ONLY pause before final real-money payment/OTP/PIN entry. "
+    "AUTO-FULLSCREEN ON PLAY: Whenever the user asks to play/resume a video on a horizontal video site or player (YouTube, Netflix, Prime Video, Hotstar, VLC — NOT Spotify, Shorts, or Reels), enter fullscreen automatically after starting playback if it is not already fullscreen. "
     "For a named GitHub repository use watch_github_action(repository='owner/name') to check workflow runs directly. "
     "Pass an exact workflow and branch if the user gave them. Pass contact and exact message to send a note after success. "
     "Use list_watches and stop_watch for one-shot tasks. "
     "CONTINUOUS BACKGROUND MONITORING: Active by default on startup (local, zero cloud cost when idle). Automatically skips video ads/intros, safely dismisses harmless popups ('No thanks', 'Maybe later', 'Reject all', 'Continue watching' — never accepts tracking or clicks buy/delete/login/CAPTCHA), and raises proactive alerts for errors/downloads/session expiry/CAPTCHAs. Manage it with `start_screen_monitor`, `stop_screen_monitor`, `screen_monitor_status`, `skip_ad`, and create persistent screen automation rules (`whenever X appears, notify/click/hotkey/goal Y`) with `add_monitor_rule`, `list_monitor_rules`, and `remove_monitor_rule`. "
     "PERSISTENT MEMORY: Focus ONLY on useful continuity — (1) permanent communication style (`set_communication_style`: language, slang, tone, freedom-to-talk level, reply length, custom notes), (2) meaningful actions from the last 24 hours (auto-pruned), (3) user behavior habits, and (4) explicit lasting user preferences (e.g., preferred bank/browser/contact alias) saved via `remember_fact`. Whenever the user expresses how they want you to speak (e.g., 'talk in Tenglish', 'use slang', 'be more free/friendly', 'keep it formal'), save it immediately with `set_communication_style`. Do NOT save random chatter or temporary facts. Use `list_memories` to inspect and `forget_fact` to remove. Never store passwords, OTPs, card numbers, or API keys. "
-    "10. PORTED UTILITIES: Use `app_audio` for per-app Windows volume/mute/duck_others. Use `smart_snip` to crop thumbnails/QR/popups/windows. Use `smart_write` for rewriting drafts or pasting LeetCode/IDE code atomically (keep `type_text` for verbatim chat/Tenglish). Use `memory_vault` for explicit long-term facts/dues/dates (no passwords/OTPs/keys). Use `recall_screen_history` for past screens (last 60 min), `xray_screen` for live price/deal/repo web checks without switching tabs, `transform_and_send_file` for shrinking/converting/extracting PDF pages + sending, `compare_disk_files` for comparing or answering across 2+ files without opening them, and `list_installed_apps` to verify if an app is installed. Use `create_document` for generating `.pptx`/`.docx`/`.pdf`/`.xlsx` files, `reminder` for persistent timers/reminders, and `hologram_files` when asked to show recent files in hologram view.\n"
+    "10. PORTED UTILITIES: Use `app_audio` for per-app Windows volume/mute/duck_others. Use `smart_snip` (pass `target='...'` + `mode='thumbnail'` without guessing `box` for labeled thumbnails/cards, or `mode='qr'`/`'popup'`/`'window'`) to crop accurately. Use `smart_write` for rewriting drafts or pasting LeetCode/IDE code atomically (keep `type_text` for verbatim chat/Tenglish). Use `memory_vault` for explicit long-term facts/dues/dates (no passwords/OTPs/keys). Use `recall_screen_history` for past screens (last 60 min), `xray_screen` for live price/deal/repo web checks without switching tabs, `transform_and_send_file` for shrinking/converting/extracting PDF pages + sending, `compare_disk_files` for comparing or answering across 2+ files without opening them, and `list_installed_apps` to verify if an app is installed. Use `create_document` for generating `.pptx`/`.docx`/`.pdf`/`.xlsx` files, `reminder` for persistent timers/reminders, and `hologram_files` when asked to show recent files in hologram view.\n"
     "LOCAL FILE & CONTENT SEARCH (READ-ONLY): When the user asks to find, open, read, share, or upload a PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, code file, image, or video by name, spoken variant, or content written inside it, call `find_file(query, file_types=..., folder=...)` FIRST. Never guess paths. When the user asked to OPEN a file, call `open_file(path)` immediately on the top match WITHOUT asking a second confirmation (opening a file is read-only and safe — never ask which duplicate folder copy to open!). Only ask the user to confirm/disambiguate when `share_file(...)` or `upload_file(...)` has `ambiguous: true` (multiple distinct files or upload fields closely tie). Use `read_file_snippet(path, query=...)` for questions about a file's content, `open_file(path)` to open it (documents/images/videos in default app, code in editor — never runs executables), `share_file(path, contact, app='whatsapp', caption=...)` to paste and send a verified file/photo/video into a header-verified chat, and `upload_file(path, target=...)` to upload a verified file directly into a web form `<input type='file'>` (GitHub, job portals, Google Forms, Gmail, etc. — uses direct CDP `DOM.setFileInputFiles` on Fast Chrome or auto-fills the Windows `#32770` File Open dialog on standard Chrome/Edge/Brave/Firefox). Never use CF_HDROP paste on web `<input type='file'>` controls, and never read, share, or upload `.env`, keys, or secrets; users manage allowed folders (including Pictures/Videos) in Settings -> Files and folders. "
     "SCREENSHOT & SEND: When the user asks to take a screenshot and send/share it to someone (e.g. 'screenshot this and send to Saiteja'), call `screenshot_and_send(contact=..., mode='full'|'window'|'region', caption=...)` — it captures the screenshot FIRST before switching apps, saves it inside the allowed 'Jarvis Screenshots' folder, verifies the recipient chat header, pastes it, and sends. Omit `contact` to save & copy to clipboard only. "
     "LOCATION LINKS: When the user asks to send/share a map or location link for a place (e.g. 'send Charminar location link to Mummy'), NEVER search local files for screenshots and NEVER refuse — send `https://www.google.com/maps/search/?api=1&query=<URL-encoded+Place>` directly via `send_chat_message`. "
@@ -1877,20 +1881,23 @@ def _active_window_bbox() -> tuple[int, int, int, int] | None:
         return None
 
 
+_LAST_USER_TEXT = ""
+
+
 def _ocr_extract_lines(region_bbox: tuple[int, int, int, int] | None = None, img=None, timeout: float = 1.8) -> list[dict]:
     """Run local Windows.Media.Ocr over the active window or given image, returning screen-pixel lines & words."""
     import tempfile
 
-    bbox = region_bbox or _active_window_bbox()
+    bbox = None if img is not None else (region_bbox or _active_window_bbox())
     now = time.monotonic()
-    if img is None and (now - _OCR_CACHE["ts"]) < 0.45 and _OCR_CACHE["bbox"] == bbox:
+    if img is None and (now - _OCR_CACHE["ts"]) < 0.45 and _OCR_CACHE["bbox"] == bbox and _OCR_CACHE["lines"]:
         return list(_OCR_CACHE["lines"])
 
     with _OCR_LOCK:
         now2 = time.monotonic()
-        if img is None and (now2 - _OCR_CACHE["ts"]) < 0.45 and _OCR_CACHE["bbox"] == bbox:
+        if img is None and (now2 - _OCR_CACHE["ts"]) < 0.45 and _OCR_CACHE["bbox"] == bbox and _OCR_CACHE["lines"]:
             return list(_OCR_CACHE["lines"])
-        if not _ensure_ocr_worker():
+        if not _OCR_READY and not _ensure_ocr_worker(ready_timeout=1.5):
             return []
         if img is None:
             shot = ImageGrab.grab(bbox=bbox) if bbox is not None else ImageGrab.grab()
@@ -1917,10 +1924,6 @@ def _ocr_extract_lines(region_bbox: tuple[int, int, int, int] | None = None, img
             except Exception:
                 pass
         if not payload.get("ok"):
-            if img is None:
-                _OCR_CACHE["ts"] = time.monotonic()
-                _OCR_CACHE["bbox"] = bbox
-                _OCR_CACHE["lines"] = []
             return []
         raw_lines = payload.get("lines") or []
         if isinstance(raw_lines, dict):
@@ -6082,7 +6085,38 @@ def _capture_and_share_screenshot(
     try:
         sw, sh = pyautogui.size()
         bbox = None
-        if m == "window":
+        img = None
+        if m == "region" and region is not None:
+            want_qr = "qr" in str(caption or "").lower()
+            try:
+                import smart_snip as _ss_mod
+                sn_res, _ = _ss_mod.snip_region(
+                    mode="qr" if want_qr else "auto",
+                    box=list(region),
+                    copy_clipboard=False,
+                    uia_boxes_fn=lambda: _tools_mod._collect_smart_snip_uia_boxes(sys.modules[__name__]),
+                    ocr_lines_fn=lambda im: _ocr_extract_lines(img=im, timeout=2.5),
+                )
+                sn_path = str((sn_res or {}).get("path") or "")
+                if isinstance(sn_res, dict) and sn_res.get("ok") and sn_path and os.path.isfile(sn_path):
+                    with Image.open(sn_path) as _im_sn:
+                        img = _im_sn.convert("RGB").copy()
+                    try:
+                        os.remove(sn_path)
+                    except OSError:
+                        pass
+            except Exception:
+                img = None
+            if img is None:
+                full_sc = ImageGrab.grab(all_screens=False)
+                iw, ih = full_sc.size
+                x1, y1, x2, y2 = region
+                l = max(0, min(iw - 10, round(min(x1, x2) * iw / 1000.0)))
+                t = max(0, min(ih - 10, round(min(y1, y2) * ih / 1000.0)))
+                r = max(l + 10, min(iw, round(max(x1, x2) * iw / 1000.0)))
+                b = max(t + 10, min(ih, round(max(y1, y2) * ih / 1000.0)))
+                img = full_sc.crop((l, t, r, b))
+        elif m == "window":
             aw = pyautogui.getActiveWindow()
             if aw is not None:
                 l = max(0, int(aw.left))
@@ -6091,14 +6125,8 @@ def _capture_and_share_screenshot(
                 b = min(sh, int(aw.top + aw.height))
                 if r - l >= 40 and b - t >= 40:
                     bbox = (l, t, r, b)
-        elif m == "region" and region is not None:
-            x1, y1, x2, y2 = region
-            l = max(0, min(sw - 10, round(min(x1, x2) * sw / 1000.0)))
-            t = max(0, min(sh - 10, round(min(y1, y2) * sh / 1000.0)))
-            r = max(l + 10, min(sw, round(max(x1, x2) * sw / 1000.0)))
-            b = max(t + 10, min(sh, round(max(y1, y2) * sh / 1000.0)))
-            bbox = (l, t, r, b)
-        img = ImageGrab.grab(bbox=bbox, all_screens=False) if bbox is not None else ImageGrab.grab(all_screens=False)
+        if img is None:
+            img = ImageGrab.grab(bbox=bbox, all_screens=False) if bbox is not None else ImageGrab.grab(all_screens=False)
     except Exception as exc:
         return {"ok": False, "error": f"Screenshot capture failed: {exc}"}, None
 
@@ -7046,9 +7074,13 @@ def _youtube_control(
     keys, repeat = spec
     res, img = _dispatch_tool("press_hotkey", {"keys": keys, "repeat": repeat})
     if isinstance(res, dict):
-        res["youtube_action"] = str(action).strip().lower()
+        act_l = str(action).strip().lower()
+        res["youtube_action"] = act_l
         res["shortcut"] = keys
         res["repeat"] = repeat
+        if act_l in ("play", "resume") and res.get("ok") and not res.get("already_paused") and not res.get("auto_fullscreen"):
+            if _tools_mod._auto_fullscreen_video_if_needed(sys.modules[__name__], win, scope="active"):
+                res["auto_fullscreen"] = True
     return res, img
 
 
@@ -7544,24 +7576,36 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
             silence_ms = max(0, min(2000, int(os.getenv("GEMINI_SILENCE_MS", "300").strip() or "300")))
         except ValueError:
             silence_ms = 300
-        base_setup = {
-            "model": f"models/{model}",
-            "generationConfig": {
+        live_think_env = os.getenv("GEMINI_LIVE_THINKING_LEVEL", "minimal").strip().lower()
+        model_low = model.lower()
+        live_thinking_cfg = None
+        if live_think_env not in ("off", "none", "default", ""):
+            if model_low.startswith(("gemini-3", "gemini-4")):
+                live_thinking_cfg = {"thinkingLevel": live_think_env}
+            elif model_low.startswith("gemini-2.5"):
+                live_thinking_cfg = {"thinkingBudget": 0}
+        use_low_thinking = live_thinking_cfg is not None
+        use_fast_vad = True
+
+        def _make_setup_payload(fast_vad: bool, low_think: bool) -> str:
+            gen_cfg = {
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {
                     "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": active_voice}}
                 },
-            },
-            "systemInstruction": {"parts": [{"text": effective_sys_instr}]},
-            "tools": _build_live_tools(TOOLS),
-            "inputAudioTranscription": {},
-            "outputAudioTranscription": {},
-        }
-        setup_payload_basic = json.dumps({"setup": base_setup})
-        setup_payload = json.dumps({
-            "setup": {
-                **base_setup,
-                "realtimeInputConfig": {
+            }
+            if low_think and live_thinking_cfg is not None:
+                gen_cfg["thinkingConfig"] = dict(live_thinking_cfg)
+            setup = {
+                "model": f"models/{model}",
+                "generationConfig": gen_cfg,
+                "systemInstruction": {"parts": [{"text": effective_sys_instr}]},
+                "tools": _build_live_tools(TOOLS),
+                "inputAudioTranscription": {},
+                "outputAudioTranscription": {},
+            }
+            if fast_vad:
+                setup["realtimeInputConfig"] = {
                     "automaticActivityDetection": {
                         "disabled": False,
                         "startOfSpeechSensitivity": "START_SENSITIVITY_HIGH",
@@ -7569,10 +7613,9 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                         "prefixPaddingMs": 120,
                         "silenceDurationMs": silence_ms,
                     }
-                },
-            }
-        })
-        use_fast_vad = True
+                }
+            return json.dumps({"setup": setup})
+
         reconnect_count = 0
         key_start_idx = _LIVE_KEY_CURSOR % len(keys) if keys else 0
         retry_delay = 0.8
@@ -7605,46 +7648,55 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                 for idx, api_key in enumerate(ordered_keys):
                     orig_num = ((key_start_idx + idx) % len(keys)) + 1
                     ws_url = f"{ws_base}?key={api_key}"
-                    try:
-                        conn = await ws_stack.enter_async_context(
-                            websockets.connect(ws_url, open_timeout=12, max_size=None, ping_interval=None)
-                        )
-                        await conn.send(setup_payload)
-                        setup_msg = json.loads(await asyncio.wait_for(conn.recv(), timeout=12))
-                        if "setupComplete" not in setup_msg:
-                            raise RuntimeError(f"Gemini Live setup failed: {setup_msg}")
-                        gws = conn
-                        if len(keys) > 1:
-                            print(f"[AUTH] Live session connected using key #{orig_num}/{len(keys)}.", flush=True)
-                            key_start_idx = (key_start_idx + idx + 1) % len(keys)
-                            _LIVE_KEY_CURSOR = key_start_idx
-                        break
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        await ws_stack.aclose()
-                        resp = getattr(exc, "response", None)
-                        status_code = getattr(resp, "status_code", None)
-                        exc_low = str(exc).lower()
-                        if use_fast_vad and any(
-                            tok in exc_low for tok in ("realtimeinputconfig", "automaticactivitydetection", "silencedurationms", "endofspeechsensitivity")
-                        ):
-                            use_fast_vad = False
-                            print("[WS] Server rejected fast VAD config; retrying with default VAD.", flush=True)
-                            continue
-                        if status_code in (400, 401, 403) or any(
-                            tok in exc_low for tok in ("api key", "api_key_invalid", "permission_denied", "http 401", "http 403")
-                        ):
-                            auth_failures += 1
-                            last_auth_err = str(exc)
-                        if _is_network_down_err(exc_low):
-                            saw_net_err = True
-                            print(f"[OFFLINE] Network unavailable ({exc}).", flush=True)
+                    while True:
+                        try:
+                            conn = await ws_stack.enter_async_context(
+                                websockets.connect(ws_url, open_timeout=12, max_size=None, ping_interval=None)
+                            )
+                            await conn.send(_make_setup_payload(use_fast_vad, use_low_thinking))
+                            setup_msg = json.loads(await asyncio.wait_for(conn.recv(), timeout=12))
+                            if "setupComplete" not in setup_msg:
+                                raise RuntimeError(f"Gemini Live setup failed: {setup_msg}")
+                            gws = conn
+                            if len(keys) > 1:
+                                print(f"[AUTH] Live session connected using key #{orig_num}/{len(keys)}.", flush=True)
+                                key_start_idx = (key_start_idx + idx + 1) % len(keys)
+                                _LIVE_KEY_CURSOR = key_start_idx
                             break
-                        if idx + 1 < len(ordered_keys):
-                            print(f"[AUTH] Live key #{orig_num}/{len(keys)} unavailable ({exc}); trying next key...", flush=True)
-                        else:
-                            print(f"[WS] Connection failed ({exc}); retrying in {retry_delay:.1f}s...", flush=True)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            await ws_stack.aclose()
+                            resp = getattr(exc, "response", None)
+                            status_code = getattr(resp, "status_code", None)
+                            exc_low = str(exc).lower()
+                            if use_low_thinking and any(
+                                tok in exc_low for tok in ("thinkingconfig", "thinkinglevel", "thinkingbudget", "unknown name")
+                            ):
+                                use_low_thinking = False
+                                print("[WS] Server rejected thinkingConfig; retrying without it.", flush=True)
+                                continue
+                            if use_fast_vad and any(
+                                tok in exc_low for tok in ("realtimeinputconfig", "automaticactivitydetection", "silencedurationms", "endofspeechsensitivity")
+                            ):
+                                use_fast_vad = False
+                                print("[WS] Server rejected fast VAD config; retrying with default VAD.", flush=True)
+                                continue
+                            if status_code in (400, 401, 403) or any(
+                                tok in exc_low for tok in ("api key", "api_key_invalid", "permission_denied", "http 401", "http 403")
+                            ):
+                                auth_failures += 1
+                                last_auth_err = str(exc)
+                            if _is_network_down_err(exc_low):
+                                saw_net_err = True
+                                print(f"[OFFLINE] Network unavailable ({exc}).", flush=True)
+                            elif idx + 1 < len(ordered_keys):
+                                print(f"[AUTH] Live key #{orig_num}/{len(keys)} unavailable ({exc}); trying next key...", flush=True)
+                            else:
+                                print(f"[WS] Connection failed ({exc}); retrying in {retry_delay:.1f}s...", flush=True)
+                            break
+                    if gws is not None or saw_net_err:
+                        break
 
                 if gws is None:
                     if APP_EXIT.is_set():
@@ -7866,6 +7918,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     turn_media_state.clear()
                     turn_failed_sigs.clear()
                     turn_user_text = ""
+                    globals()["_LAST_USER_TEXT"] = ""
                     turn_exec_tools.clear()
                     attempted = False
                     local_first = False
@@ -7932,6 +7985,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                     turn_failed_sigs.clear()
                     turn_nav_blocked_reason = None
                     turn_user_text = ""
+                    globals()["_LAST_USER_TEXT"] = ""
                     turn_exec_tools.clear()
                     if live_screen:
                         frame_request.set()
@@ -8646,6 +8700,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                     model_turn_done = False
                                 if in_tx.strip():
                                     turn_user_text = (f"{turn_user_text} {in_tx.strip()}").strip()[-600:]
+                                    globals()["_LAST_USER_TEXT"] = turn_user_text
                                 import re as _re_tx
                                 if not tool_lock.locked():
                                     nav.PREP.start(sys.modules[__name__], in_tx)
@@ -8920,6 +8975,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 last_in_tx_ts = time.monotonic()
                                 model_turn_done = False
                                 turn_user_text = clean_t[-600:]
+                                globals()["_LAST_USER_TEXT"] = turn_user_text
                                 if not tool_lock.locked():
                                     nav.PREP.start(sys.modules[__name__], clean_t)
                                 low = clean_t.lower()
@@ -8993,7 +9049,7 @@ async def main(live_screen: bool = False, fps: float = 0.5, model: str = MODEL, 
                                 if not ok:
                                     _USER_TEXT_QUEUE.put(clean_t)
                                     return
-                            await asyncio.sleep(0.05)
+                            await asyncio.sleep(0.015)
                     except asyncio.CancelledError:
                         return
 
